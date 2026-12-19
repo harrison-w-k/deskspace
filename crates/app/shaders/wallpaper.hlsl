@@ -220,7 +220,12 @@ float3 room(float2 mm) {
 
 float4 ps_effect(V v) : SV_Target {
     float2 mm = place.xy + through_glass(v.uv) * place.zw;
-    float3 col = effect == 0 ? aurora(mm) : effect == 1 ? starfield(mm) : effect == 2 ? rain(mm) : room(mm);
+    // Real branches: `?:` would work out all four for every pixel.
+    float3 col;
+    [branch] if (effect == 0) col = aurora(mm);
+    else [branch] if (effect == 1) col = starfield(mm);
+    else [branch] if (effect == 2) col = rain(mm);
+    else col = room(mm);
     // Dither, so dark gradients don't band.
     float4 c = looked(col);
     c.rgb += (hash(v.pos.xy + 0.5) - 0.5) / 255;

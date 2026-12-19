@@ -219,4 +219,63 @@ mod tests {
         let files = render(&Config { wallpaper, ..config }, mons, &out, "desk").unwrap();
         assert!(files.iter().all(|f| f.metadata().unwrap().len() > 1000));
     }
+
+    /// What one frame of each effect costs the GPU, on one 2560x1600 screen:
+    /// `cargo test --release -p deskspace cost -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn cost() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let mons = [Monitor {
+            key: String::new(),
+            name: String::new(),
+            path: String::new(),
+            px: Px { x: 0, y: 0, w: 2560, h: 1600 },
+            mm: Rect { x: 0.0, y: 0.0, w: 344.0, h: 215.0 },
+            primary: true,
+            scale: 1.0,
+            angle: Default::default(),
+        }];
+        let gpu = Gpu::new().unwrap();
+        for name in config::EFFECTS {
+            let config = Config { wallpaper: Wallpaper::Effect { name: name.into() }, ..Default::default() };
+            let source = gpu.open(&config, &mons).unwrap();
+            let part = Part::of(&mons[0], &mons, &source, &config, true);
+            let mut desc = D3D11_TEXTURE2D_DESC {
+                Width: part.pixels.0,
+                Height: part.pixels.1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                ..Default::default()
+            };
+            let (mut drawn, mut readable) = (None, None);
+            unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut drawn)) }.unwrap();
+            (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) =
+                (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+            unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut readable)) }.unwrap();
+            let (drawn, readable): (ID3D11Texture2D, ID3D11Texture2D) = (drawn.unwrap(), readable.unwrap());
+            let target = gpu.target(&drawn).unwrap();
+            let frames = |n: u32| {
+                let started = std::time::Instant::now();
+                for _ in 0..n {
+                    gpu.draw(&source, &part, view::home(&mons), &target).unwrap();
+                }
+                unsafe {
+                    // Reading it back waits for the GPU to finish.
+                    gpu.ctx.CopyResource(&readable, &drawn);
+                    let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+                    gpu.ctx.Map(&readable, 0, D3D11_MAP_READ, 0, Some(&mut map)).unwrap();
+                    gpu.ctx.Unmap(&readable, 0);
+                }
+                started.elapsed() / n
+            };
+            frames(100); // up to speed first
+            println!("{name}: {:?} a frame at {:?}", frames(300), part.pixels);
+        }
+    }
 }

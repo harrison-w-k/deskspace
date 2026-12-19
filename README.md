@@ -23,8 +23,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
   `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
   camera is on only while the wallpaper can be seen.
-- **Colors**: brightness, contrast, saturation, warmth and tint of each monitor's part of the wallpaper. Nothing else
-  on the screen changes, and neither does Windows' own wallpaper.
+- **Colors**: brightness, contrast, saturation, warmth, tint, red, green and blue of each monitor's part of the
+  wallpaper. Nothing else on the screen changes, and neither does Windows' own wallpaper.
 - **Widgets** stay where they are on the desktop. Arrange them on the picture of each screen in the settings.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
 - **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
@@ -33,8 +33,13 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
-- **Audio visualizer** is one line across the screen that moves with whatever the PC is playing, bass in the
-  middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
+- **Audio visualizer** is one line along the middle of the screen that moves with whatever the PC is playing,
+  bass in the middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
+- **System vitals** shows processor, graphics and memory use, with temperatures where the PC reports them. It
+  needs no admin rights, and leaves a sleeping graphics chip asleep.
+- **Text styles**: nine ready-made ones, from blocky pixels to handwriting, or any installed font with your own
+  weight and color. The visualizer and the bars take your Windows accent color, lightened if it is too dark to
+  see.
 
 Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wallpaper from before DeskSpace.
 

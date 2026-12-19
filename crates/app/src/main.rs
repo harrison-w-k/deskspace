@@ -14,6 +14,7 @@ mod spectrum;
 mod still;
 mod video;
 mod view;
+mod vitals;
 mod weather;
 mod widgets;
 

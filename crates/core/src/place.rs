@@ -9,9 +9,9 @@ pub fn full_size(kind: WidgetKind, m: &Monitor) -> (f32, f32) {
         WidgetKind::Date => (300.0, 52.0),
         WidgetKind::Weather => (300.0, 84.0),
         WidgetKind::Media => (300.0, 88.0),
-        // From one side of the screen to the other.
-        WidgetKind::Visualizer => (m.px.w as f32 / m.scale, 140.0),
+        WidgetKind::Visualizer => (m.px.w as f32 / m.scale * 0.6, 140.0),
         WidgetKind::Claude => (300.0, 124.0),
+        WidgetKind::Vitals => (300.0, 124.0),
         WidgetKind::Phone => (300.0, 70.0),
         WidgetKind::Calendar => (300.0, 240.0),
         WidgetKind::Goodnight => (52.0, 52.0),
@@ -45,8 +45,8 @@ pub fn widgets(
         let (w, h) = ((dw * m.scale).round() as i32, (dh * m.scale).round() as i32);
         let (x, y) = match put {
             Some((_, p)) => (m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32),
-            // Below the column, clear of the taskbar.
-            None if kind == WidgetKind::Visualizer => (m.px.x, m.px.y + m.px.h * 9 / 10 - h),
+            // In the middle, below the column and clear of the taskbar.
+            None if kind == WidgetKind::Visualizer => (m.px.x + (m.px.w - w) / 2, m.px.y + m.px.h * 9 / 10 - h),
             None => {
                 let y = column[on];
                 column[on] += dh + 12.0;
@@ -87,7 +87,7 @@ mod tests {
         let at = |c: &Config| widgets(c, &mons, full_size);
         // Kept whole on its screen, though its place is nearly at the bottom.
         assert_eq!(at(&c)[0], (WidgetKind::Clock, 1, Px { x: 3000, y: 816, w: 600, h: 184 }));
-        assert_eq!(at(&c)[1], (WidgetKind::Visualizer, 0, Px { x: 0, y: 620, w: 2000, h: 280 }));
+        assert_eq!(at(&c)[1], (WidgetKind::Visualizer, 0, Px { x: 400, y: 620, w: 1200, h: 280 }));
         c.widgets.insert(WidgetKind::Clock, Some("a".into()));
         assert_eq!(at(&c)[0], (WidgetKind::Clock, 0, Px { x: 1352, y: 48, w: 600, h: 184 }));
         assert!(widgets(&c, &[], full_size).is_empty());

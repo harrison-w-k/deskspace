@@ -3,7 +3,7 @@
 use crate::{
     calendar, claude,
     cursor::Cursor,
-    desktop, media, phone, spectrum, weather,
+    desktop, media, phone, spectrum, vitals, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
 use chrono::{Local, Timelike};
@@ -74,6 +74,7 @@ enum News {
     Claude(std::result::Result<claude::Limits, String>),
     Media(Option<media::Media>),
     Phone(u8),
+    Vitals(vitals::Vitals),
 }
 
 struct Widget {
@@ -107,6 +108,8 @@ struct App {
     data: Data,
     due: BTreeMap<WidgetKind, Instant>,
     listener: Option<spectrum::Listener>,
+    /// And whether it was started on battery.
+    vitals: Option<(vitals::Watcher, bool)>,
     phone: Option<phone::Listener>,
     watching_media: bool,
     taskbar_created: u32,
@@ -200,6 +203,7 @@ pub fn run() -> Result<()> {
             painter: None,
             due: BTreeMap::new(),
             listener: None,
+            vitals: None,
             phone: None,
             watching_media: false,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
@@ -362,6 +366,7 @@ impl App {
             }
         }
         self.listen();
+        self.watch_vitals();
         let play = self.animated()
             && !(self.battery || self.locked || self.display_off || self.goodnight || self.paused)
             && (self.still.is_none() || self.player.is_some())
@@ -395,6 +400,21 @@ impl App {
                 self.data.bars = Default::default();
                 self.paint(|k| k == WidgetKind::Visualizer);
             }
+            _ => {}
+        }
+    }
+
+    /// Looks at the PC's vitals only while someone could see them, and less often on battery.
+    fn watch_vitals(&mut self) {
+        let widget = self.widgets.iter().find(|w| w.kind == WidgetKind::Vitals);
+        match widget.filter(|_| !(self.locked || self.display_off || self.goodnight)) {
+            Some(w) if self.vitals.as_ref().is_none_or(|v| v.1 != self.battery) => {
+                let (post, every) = (self.post(), Duration::from_secs(if self.battery { 10 } else { 2 }));
+                let monitor = self.mons[w.monitor].clone();
+                self.vitals =
+                    Some((vitals::Watcher::start(monitor, every, move |v| post.news(News::Vitals(v))), self.battery));
+            }
+            None => self.vitals = None,
             _ => {}
         }
     }
@@ -489,14 +509,15 @@ impl App {
     // Widgets
 
     fn build_widgets(&mut self) {
-        self.listener = None; // its monitor may have changed
+        (self.listener, self.vitals) = (None, None); // their monitors may have changed
+        self.data.accent = widgets::accent();
         for w in self.widgets.drain(..) {
             unsafe {
                 let _ = DestroyWindow(w.hwnd);
             }
         }
         // Drawing needs fonts and Direct2D, which cost memory: only load them if there are widgets.
-        self.painter = if self.config.widgets.is_empty() { None } else { Painter::new().ok() };
+        self.painter = if self.config.widgets.is_empty() { None } else { Painter::new(&self.config.style, self.data.accent).ok() };
         for (kind, monitor, _) in self.places() {
             let made = unsafe {
                 CreateWindowExW(
@@ -665,6 +686,10 @@ impl App {
                 let _ = self.state.save();
                 WidgetKind::Phone
             }
+            News::Vitals(v) => {
+                self.data.vitals = Some(v);
+                WidgetKind::Vitals
+            }
         };
         self.paint(|k| k == kind);
         if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude | WidgetKind::Phone) {
@@ -746,6 +771,11 @@ impl App {
         }
         self.decide();
         if !self.locked && !self.display_off {
+            let accent = widgets::accent();
+            if accent != self.data.accent && self.painter.is_some() {
+                self.data.accent = accent;
+                self.painter = Painter::new(&self.config.style, accent).ok();
+            }
             self.paint_all();
             self.refresh();
         }
@@ -858,10 +888,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_MEDIA_CHANGED => drop(with_app(|a| a.read_media())),
             WM_BARS => drop(with_app(|a| {
                 if let Some(l) = &a.listener {
-                    // Eased, so the line swells instead of jumping.
-                    for (bar, new) in a.data.bars.iter_mut().zip(l.bars()) {
-                        *bar += (new - *bar) * 0.45;
-                    }
+                    a.data.bars = l.bars();
                     a.paint(|k| k == WidgetKind::Visualizer);
                 }
             })),
@@ -889,6 +916,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 let _ = PostMessageW(Some(hwnd), WM_SYSTEM, WPARAM(state), LPARAM(0));
                 return LRESULT(1);
             }
+            // Windows has a new accent colour.
+            WM_DWMCOLORIZATIONCOLORCHANGED => drop(PostMessageW(Some(hwnd), WM_SYSTEM, WPARAM(0), LPARAM(0))),
             WM_WTSSESSION_CHANGE => drop(PostMessageW(Some(hwnd), WM_SYSTEM, w, LPARAM(0))),
             WM_DESTROY => PostQuitMessage(0),
             _ => {

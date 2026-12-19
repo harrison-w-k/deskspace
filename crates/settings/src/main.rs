@@ -7,7 +7,7 @@ mod workshop;
 
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, Rect, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{City, EFFECTS, Follow, Look, PHONE_PORT, Position},
+    config::{City, EFFECTS, Follow, Ink, Look, PHONE_PORT, Position, Style, Weight},
     http, layout, monitor, place, placed_monitors, secret, startup,
 };
 use eframe::egui::{
@@ -50,6 +50,8 @@ struct Settings {
     calendar_note: Option<String>,
     workshop: Vec<(String, Wallpaper)>,
     finding: Receiver<Vec<(String, Wallpaper)>>,
+    /// Read when the Widgets tab first needs them.
+    fonts: Option<Vec<String>>,
 }
 
 fn main() -> eframe::Result {
@@ -108,6 +110,7 @@ impl Settings {
         Self {
             workshop: vec![],
             finding,
+            fonts: None,
             tab: Tab::Screens,
             picked: main_screen(&mons),
             mons,
@@ -455,6 +458,9 @@ impl Settings {
                     ("Saturation", &mut look.saturation, "greyer", "richer"),
                     ("Warmth", &mut look.warmth, "bluer", "more orange"),
                     ("Tint", &mut look.tint, "greener", "pinker"),
+                    ("Red", &mut look.red, "less", "more"),
+                    ("Green", &mut look.green, "less", "more"),
+                    ("Blue", &mut look.blue, "less", "more"),
                 ] {
                     let label = ui.label(name).id;
                     quiet(ui, less);
@@ -493,7 +499,7 @@ impl Settings {
                 (kind, egui::Rect::from_min_size(area.min + corner, vec2(at.w as f32, at.h as f32) * k))
             })
             .collect();
-        // It is as wide as the screen, so it goes under the others.
+        // It is much wider than the others, so it goes under them.
         here.sort_by_key(|(kind, _)| *kind != WidgetKind::Visualizer);
         let mut moved = None;
         for &(kind, rect) in &here {
@@ -559,6 +565,9 @@ impl Settings {
             "Drag widgets to where they belong on each screen. On the desktop they stay put. Choosing another screen \
              below moves a widget there, into a column on the right.",
         );
+        self.style(ui);
+        quiet(ui, "The visualizer, Claude and system bars use your Windows accent color, lightened if it is very dark.");
+        ui.separator();
         self.pick_screen(ui);
         self.arrange(ui);
         let name_of = |key: &Option<String>| match key {
@@ -660,6 +669,49 @@ impl Settings {
             ui.separator();
             self.phone(ui);
         }
+    }
+
+    /// How the widgets' text looks: ready-made styles, and each choice by itself.
+    fn style(&mut self, ui: &mut Ui) {
+        let fonts = self.fonts.get_or_insert_with(system::fonts);
+        let style = &mut self.config.style;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Style");
+            for (name, ready) in styles() {
+                if ready.font.as_ref().is_none_or(|f| fonts.contains(f)) {
+                    ui.selectable_value(style, ready, name);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            let label = ui.label("Font");
+            egui::ComboBox::from_id_salt("font")
+                .selected_text(style.font.as_deref().unwrap_or("Windows' own"))
+                .width(240.0)
+                .height(320.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut style.font, None, "Windows' own");
+                    for name in fonts {
+                        ui.selectable_value(&mut style.font, Some(name.clone()), name.as_str());
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+            for (weight, name) in [(Weight::Light, "Light"), (Weight::Mixed, "Mixed"), (Weight::Bold, "Bold")] {
+                ui.selectable_value(&mut style.weight, weight, name);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Text");
+            ui.selectable_value(&mut style.ink, Ink::White, "White");
+            ui.selectable_value(&mut style.ink, Ink::Accent, "Accent color");
+            let mut own = if let Ink::Own(c) = style.ink { c } else { [255; 3] };
+            if ui.color_edit_button_srgb(&mut own).on_hover_text("A color of your own").changed() {
+                style.ink = Ink::Own(own);
+            }
+            ui.checkbox(&mut style.capitals, "Capitals");
+            ui.checkbox(&mut style.blocky, "Blocky pixels");
+        });
     }
 
     fn phone(&mut self, ui: &mut Ui) {
@@ -801,6 +853,23 @@ fn heading(ui: &mut Ui, title: &str, text: &str) {
     ui.add_space(4.0);
 }
 
+/// Text styles for different kinds of wallpaper.
+fn styles() -> [(&'static str, Style); 9] {
+    let style = |font: &str| Style { font: Some(font.into()), ..Default::default() };
+    let (light, bold) = (Weight::Light, Weight::Bold);
+    [
+        ("Windows", Style::default()),
+        ("Blocky", Style { weight: bold, blocky: true, ..style("Consolas") }),
+        ("Terminal", Style { ink: Ink::Own([126, 231, 135]), ..style("Cascadia Mono") }),
+        ("Sci-fi", Style { weight: light, capitals: true, ink: Ink::Own([125, 207, 255]), ..style("Bahnschrift") }),
+        ("Poster", Style { weight: bold, capitals: true, ..style("Franklin Gothic") }),
+        ("Storybook", Style { ink: Ink::Own([255, 236, 200]), ..style("Georgia") }),
+        ("Handwritten", style("Segoe Print")),
+        ("Elegant", Style { weight: light, capitals: true, ..style("Century Gothic") }),
+        ("Rounded", style("Arial Rounded MT")),
+    ]
+}
+
 fn main_screen(mons: &[Monitor]) -> usize {
     mons.iter().position(|m| m.primary).unwrap_or(0)
 }
@@ -940,5 +1009,16 @@ mod tests {
         assert!((p.x - (1676.0 / 2000.0 - 240.0 / 600.0)).abs() < 0.01, "{p:?}");
         assert!((p.y - (24.0 / 1000.0 + 100.0 / 300.0)).abs() < 0.01, "{p:?}");
         assert_eq!(place::widgets(&s.config, &s.mons, place::full_size)[0].2.x, (p.x * 2000.0) as i32);
+    }
+
+    #[test]
+    fn the_fonts_windows_has_include_the_usual_ones() {
+        let fonts = system::fonts();
+        for name in ["Arial", "Consolas", "Georgia", "Segoe UI"] {
+            assert!(fonts.iter().any(|f| f == name), "{name} isn't in {fonts:?}");
+        }
+        assert!(!fonts.iter().any(|f| f == "Wingdings"));
+        let missing: Vec<_> = styles().into_iter().filter_map(|(_, s)| s.font).filter(|f| !fonts.contains(f)).collect();
+        println!("styles left out on this PC: {missing:?}");
     }
 }

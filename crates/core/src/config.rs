@@ -37,19 +37,21 @@ pub enum WidgetKind {
     Visualizer,
     Weather,
     Claude,
+    Vitals,
     Phone,
     Calendar,
     Goodnight,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 9] = [
+    pub const ALL: [WidgetKind; 10] = [
         Self::Clock,
         Self::Date,
         Self::Media,
         Self::Visualizer,
         Self::Weather,
         Self::Claude,
+        Self::Vitals,
         Self::Phone,
         Self::Calendar,
         Self::Goodnight,
@@ -63,6 +65,7 @@ impl WidgetKind {
             Self::Visualizer => "Audio visualizer",
             Self::Weather => "Weather",
             Self::Claude => "Claude usage",
+            Self::Vitals => "System vitals",
             Self::Phone => "iPhone battery",
             Self::Calendar => "Google Calendar",
             Self::Goodnight => "Goodnight button",
@@ -81,6 +84,10 @@ pub struct Look {
     pub warmth: f32,
     /// Above 0 is more pink, below is more green.
     pub tint: f32,
+    /// How strong each colour is, like the red, green and blue gain in a monitor's own menu.
+    pub red: f32,
+    pub green: f32,
+    pub blue: f32,
 }
 
 impl Look {
@@ -93,8 +100,9 @@ impl Look {
         let gain = gain.map(|g| g / bright);
         let (by, contrast, colour) =
             (1.0 + 0.5 * self.brightness, 1.0 + 0.5 * self.contrast, 1.0 + self.saturation);
+        let strength = [self.red, self.green, self.blue].map(|v| 1.0 + 0.5 * v);
         std::array::from_fn(|to| {
-            std::array::from_fn(|from| match from {
+            std::array::from_fn(|from| strength[to] * match from {
                 3 => 0.5 * (1.0 - contrast),
                 _ => {
                     let own = if from == to { colour } else { 0.0 };
@@ -103,6 +111,39 @@ impl Look {
             })
         })
     }
+}
+
+/// How the widgets' text looks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    /// Font family (None: the one Windows uses).
+    pub font: Option<String>,
+    pub weight: Weight,
+    pub capitals: bool,
+    pub ink: Ink,
+    /// Everything in large square pixels.
+    pub blocky: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Weight {
+    Light,
+    /// Titles heavier than the rest, and large numbers light.
+    #[default]
+    Mixed,
+    Bold,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ink {
+    #[default]
+    White,
+    Accent,
+    /// Red, green and blue.
+    Own([u8; 3]),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,6 +178,7 @@ pub struct Config {
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
     /// Where widgets were put, if not left in the column.
     pub places: BTreeMap<WidgetKind, Position>,
+    pub style: Style,
     pub city: Option<City>,
     pub fahrenheit: bool,
     pub clock_24h: bool,
@@ -162,6 +204,7 @@ impl Default for Config {
             tracker: None,
             widgets: WidgetKind::ALL.into_iter().map(|k| (k, None)).collect(),
             places: BTreeMap::new(),
+            style: Style::default(),
             city: None,
             fahrenheit: true,
             clock_24h: false,
@@ -232,7 +275,7 @@ impl Config {
         let mut c: Self = load("config.json");
         if c.places.is_empty() {
             c.places = State::load().positions;
-            // It was a small box then, and is as wide as the screen now.
+            // It was a small box then, and is much wider now.
             c.places.remove(&WidgetKind::Visualizer);
         }
         c
@@ -272,6 +315,10 @@ mod tests {
         let light = |c: [f32; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
         let warm = see(Look { warmth: 1.0, tint: 1.0, ..none }, [0.5; 3]);
         assert!(warm[0] > warm[2] && warm[0] > warm[1] && (light(warm) - 0.5).abs() < 1e-5, "{warm:?}");
+        // Each channel alone, even on a picture made grey.
+        near(see(Look { red: 1.0, blue: -1.0, ..none }, teal), [0.15, 0.6, 0.25]);
+        let l = Look { saturation: -1.0, green: -0.5, ..none };
+        near(see(l, teal), [grey[0], grey[0] * 0.75, grey[0]]);
         // Pure black stays black, which is what an OLED panel is for.
         near(see(Look { brightness: 1.0, saturation: 0.5, warmth: 1.0, tint: -1.0, ..none }, [0.0; 3]), [0.0; 3]);
     }

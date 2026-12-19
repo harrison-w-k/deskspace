@@ -23,6 +23,8 @@ pub const BARS: usize = 32;
 pub type Bars = [f32; BARS];
 
 const RATE: u32 = 48_000;
+/// The weakest sound that counts. Apps turned down to 1% still play around 0.001, and true silence is exactly 0.
+const QUIET: f32 = 0.00002;
 /// 43 ms of sound: enough to tell bass notes apart, short enough to keep up with the beat.
 const WINDOW: usize = 2048;
 
@@ -63,7 +65,9 @@ impl Listener {
             while !s.stop.load(Relaxed) {
                 // Only the volume meter is read while it's quiet: an open recording could keep the PC awake.
                 if !desktop::covered(std::slice::from_ref(&monitor))[0] && playing().unwrap_or(false) {
-                    let _ = listen(&s, &monitor, &show);
+                    if let Err(e) = listen(&s, &monitor, &show) {
+                        eprintln!("listening: {e}");
+                    }
                     show(&[0.0; BARS]);
                 }
                 sleep(Duration::from_millis(500));
@@ -86,7 +90,7 @@ fn speakers() -> Result<IMMDevice> {
 }
 
 fn playing() -> Result<bool> {
-    unsafe { Ok(speakers()?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue()? > 0.0001) }
+    unsafe { Ok(speakers()?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue()? > QUIET) }
 }
 
 /// Draws until told to stop, the screen is covered, or it has been quiet for three seconds.
@@ -129,7 +133,7 @@ fn listen(s: &Shared, monitor: &Monitor, show: &impl Fn(&Bars)) -> Result<()> {
                 sound.copy_within(n.., 0);
                 let tail = &mut sound[WINDOW - n..];
                 if silent { tail.fill(0.0) } else { tail.copy_from_slice(&new[new.len() - n..]) }
-                if new.iter().any(|x| x.abs() > 0.0001) {
+                if new.iter().any(|x| x.abs() > QUIET) {
                     heard = Instant::now();
                 }
                 fresh = true;
@@ -174,12 +178,12 @@ impl Analyser {
             // Music gets weaker towards the treble; lift it so the right side moves too.
             *bar = peak * (1.0 + i as f32 / 4.0);
         }
-        self.loudest = now.iter().copied().fold(self.loudest * 0.995, f32::max).max(0.002);
+        self.loudest = now.iter().copied().fold(self.loudest * 0.995, f32::max).max(0.0001);
         for (bar, n) in self.bars.iter_mut().zip(now) {
             // 45 dB from bottom to top.
             let level = (1.0 + 20.0 * (n / self.loudest).max(1e-6).log10() / 45.0).clamp(0.0, 1.0);
-            // Up at once, down gently.
-            *bar = level.max(*bar - 0.07).max(0.0);
+            // Up at once, and down nearly as fast, so the line twitches with every beat.
+            *bar = level.max(*bar - 0.18).max(0.0);
         }
         &self.bars
     }
@@ -221,7 +225,7 @@ mod tests {
     #[test]
     fn a_tone_lights_its_own_bar_then_fades() {
         // Bar i starts at 40 * 350^(i/32) Hz.
-        for (hz, loud) in [(100.0f32, 0.5), (1000.0, 0.01), (8000.0, 0.5)] {
+        for (hz, loud) in [(100.0f32, 0.5), (1000.0, 0.0005), (8000.0, 0.5)] {
             let want = ((hz / 40.0).ln() / 350f32.ln() * BARS as f32) as i32;
             let mut a = Analyser::new();
             let bars = *a.bars(&tone(hz, loud));
@@ -232,6 +236,46 @@ mod tests {
                 a.bars(&[0.0; WINDOW]);
             }
             assert_eq!(a.bars, [0.0; BARS]);
+        }
+    }
+
+    /// What the visualizer gets from whatever is playing now:
+    /// `cargo test --release -p deskspace hears -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn hears() {
+        use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let mons = deskspace_core::placed_monitors(&deskspace_core::Config::load());
+        for (m, covered) in mons.iter().zip(desktop::covered(&mons)) {
+            println!("{}: covered {covered}", m.name);
+        }
+        let nowhere = Monitor {
+            px: deskspace_core::Px {
+                x: 90_000,
+                y: 0,
+                w: 10,
+                h: 10,
+            },
+            ..mons[0].clone()
+        };
+        let mut listener = Listener::start(nowhere.clone(), || {});
+        for i in 0..24 {
+            if i == 8 {
+                // As after a settings change.
+                drop(listener);
+                listener = Listener::start(nowhere.clone(), || {});
+                println!("started over");
+            }
+            sleep(Duration::from_millis(500));
+            let meter = unsafe {
+                speakers()
+                    .unwrap()
+                    .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+            };
+            let level = unsafe { meter.unwrap().GetPeakValue() }.unwrap();
+            let bars = listener.bars().map(|b| char::from(b'0' + (b * 9.0) as u8));
+            println!("meter {level:.5}  bars {}", bars.iter().collect::<String>());
         }
     }
 }

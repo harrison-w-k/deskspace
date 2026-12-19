@@ -5,13 +5,14 @@ use std::{path::PathBuf, process::Command};
 use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, WPARAM},
+        Graphics::DirectWrite::*,
         System::Com::*,
         UI::{
             Shell::{Common::COMDLG_FILTERSPEC, *},
             WindowsAndMessaging::*,
         },
     },
-    core::{HSTRING, PCWSTR, w},
+    core::{BOOL, HSTRING, PCWSTR, Result, w},
 };
 
 pub const VIDEOS: [&str; 7] = ["mp4", "m4v", "mov", "webm", "mkv", "wmv", "avi"];
@@ -29,6 +30,35 @@ pub fn focus_existing(title: &str) -> bool {
         let _ = SetForegroundWindow(hwnd);
     }
     true
+}
+
+/// The installed font families that can write text, sorted.
+pub fn fonts() -> Vec<String> {
+    let list = || -> Result<Vec<String>> {
+        unsafe {
+            let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let mut all = None;
+            write.GetSystemFontCollection(&mut all, false)?;
+            let Some(all) = all else { return Ok(vec![]) };
+            let name = |i| -> Result<Option<String>> {
+                let family = all.GetFontFamily(i)?;
+                if family.GetFont(0)?.IsSymbolFont().as_bool() {
+                    return Ok(None);
+                }
+                let names = family.GetFamilyNames()?;
+                let (mut at, mut found) = (0, BOOL(0));
+                names.FindLocaleName(w!("en-us"), &mut at, &mut found)?;
+                let at = if found.as_bool() { at } else { 0 };
+                let mut text = vec![0; names.GetStringLength(at)? as usize + 1];
+                names.GetString(at, &mut text)?;
+                Ok(Some(String::from_utf16_lossy(&text[..text.len() - 1])))
+            };
+            Ok((0..all.GetFontFamilyCount()).filter_map(|i| name(i).ok().flatten()).collect())
+        }
+    };
+    let mut fonts = list().unwrap_or_default();
+    fonts.sort_by_key(|f| f.to_lowercase());
+    fonts
 }
 
 pub fn app_running(class: &str) -> bool {

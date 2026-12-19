@@ -5,10 +5,11 @@ use crate::{
     claude::{Limit, Limits},
     media::{Command, Media},
     spectrum::{BARS, Bars},
+    vitals::Vitals,
     weather::Weather,
 };
 use chrono::{DateTime, Local};
-use deskspace_core::{Config, Monitor, WidgetKind, config::Phone, place::full_size};
+use deskspace_core::{Config, Monitor, WidgetKind, config::{Ink, Phone, Style as Look, Weight}, place::full_size};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
@@ -18,9 +19,10 @@ use windows::{
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Gdi::*,
         },
+        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
     },
-    core::{PCWSTR, Result, w},
+    core::{HSTRING, PCWSTR, Result, w},
 };
 use windows_numerics::Vector2;
 
@@ -34,13 +36,14 @@ pub struct Data {
     pub phone: Option<Phone>,
     /// False when another program has the port.
     pub phone_listening: bool,
+    pub vitals: Option<Vitals>,
+    pub accent: u32,
 }
 
 pub const COVER: f32 = 64.0;
 const WHITE: u32 = 0xFFFFFF;
-const CLAUDE: u32 = 0xD97757;
 const NEARLY_OUT: u32 = 0xF04B4B;
-const SOUND: u32 = 0x56CCA4;
+const CHARGED: u32 = 0x56CCA4;
 const PLAIN_EVENT: u32 = 0x4B99D2;
 const PORT_TAKEN: &str = "Another app uses its port";
 
@@ -51,6 +54,7 @@ pub fn size(kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
     let (w, h) = full_size(kind, m);
     let h = match kind {
         WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
+        WidgetKind::Vitals if data.vitals.is_none() => 52.0,
         WidgetKind::Phone if data.phone.is_none() => 52.0,
         WidgetKind::Calendar => match &data.calendar {
             Some(Ok(events)) if !events.is_empty() => 20.0 + 44.0 * events.len().min(5) as f32,
@@ -69,7 +73,7 @@ fn wave(bars: &Bars, x: f32, far: f32, seconds: f64) -> f32 {
     // A soft average of nearby bars, mirrored at the centre so there is no kink there.
     let (mut sum, mut all) = (0.0, 0.0);
     for (i, bar) in bars.iter().enumerate() {
-        let near = |d: f32| (-d * d / 4.0).exp();
+        let near = |d: f32| (-d * d / 1.5).exp();
         let weight = near(i as f32 - at) + near(i as f32 + at);
         sum += bar * weight;
         all += weight;
@@ -77,8 +81,39 @@ fn wave(bars: &Bars, x: f32, far: f32, seconds: f64) -> f32 {
     let loud = (sum / all).powf(1.5);
     // Distance from the centre, rounded off where its sign changes.
     let out = (far * far + 900.0).sqrt() as f64;
-    let ripple = (out / 24.0 - seconds * 5.0).sin() * 0.7 + (out / 41.0 - seconds * 3.1).sin() * 0.3;
+    // Two quick waves, and a fine one that starts somewhere else 30 times a second.
+    let shake = (seconds * 30.0).floor() * 2.4;
+    let ripple = (out / 15.0 - seconds * 11.0).sin() * 0.45
+        + (out / 27.0 - seconds * 7.0).sin() * 0.25
+        + (out / 6.5 + shake).sin() * 0.3;
     loud * (1.0 - x * x) * ripple as f32
+}
+
+/// The colour chosen in Windows' settings, light enough to see on a dark wallpaper.
+pub fn accent() -> u32 {
+    let (mut color, mut size) = (0u32, 4);
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\DWM"),
+            w!("AccentColor"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut color).cast()),
+            Some(&mut size),
+        )
+    };
+    // Stored as alpha, blue, green, red.
+    if read.is_ok() { visible(color.swap_bytes() >> 8) } else { CHARGED }
+}
+
+/// Mixes in white until the colour is about as bright as mid grey, which keeps its hue.
+fn visible(color: u32) -> u32 {
+    let [_, r, g, b] = color.to_be_bytes().map(|c| c as f32);
+    let bright = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let white = ((128.0 - bright) / (255.0 - bright).max(1.0)).max(0.0);
+    let [r, g, b] = [r, g, b].map(|c| (c + (255.0 - c) * white).round() as u32);
+    r << 16 | g << 8 | b
 }
 
 /// The media button at a point of the widget.
@@ -97,6 +132,53 @@ pub fn media_button(x: f32, y: f32) -> Option<Command> {
 pub struct Painter {
     target: ID2D1DCRenderTarget,
     write: IDWriteFactory,
+    /// For text, and for the large numbers.
+    fonts: [HSTRING; 2],
+    ink: u32,
+    weight: Weight,
+    capitals: bool,
+    blocky: bool,
+}
+
+/// A bitmap to draw on.
+struct Canvas {
+    dc: HDC,
+    bitmap: HBITMAP,
+    bits: *mut [u8; 4],
+    w: i32,
+    h: i32,
+}
+
+impl Canvas {
+    fn new(w: i32, h: i32) -> Result<Self> {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        unsafe {
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let dc = CreateCompatibleDC(None);
+            SelectObject(dc, bitmap.into());
+            Ok(Self { dc, bitmap, bits: bits.cast(), w, h })
+        }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.dc); // lets go of the bitmap
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
 }
 
 pub struct Scene<'a> {
@@ -107,7 +189,7 @@ pub struct Scene<'a> {
 }
 
 impl Painter {
-    pub fn new() -> Result<Self> {
+    pub fn new(look: &Look, accent: u32) -> Result<Self> {
         unsafe {
             let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let target = factory.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
@@ -119,8 +201,25 @@ impl Painter {
                 },
                 ..Default::default()
             })?;
-            target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            Ok(Self { target, write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? })
+            let smooth = if look.blocky { D2D1_TEXT_ANTIALIAS_MODE_ALIASED } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE };
+            target.SetTextAntialiasMode(smooth);
+            if look.blocky {
+                target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+            }
+            let fonts = ["Segoe UI Variable Text", "Segoe UI Variable Display"].map(|own| look.font.as_deref().unwrap_or(own).into());
+            Ok(Self {
+                target,
+                write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+                fonts,
+                ink: match look.ink {
+                    Ink::White => WHITE,
+                    Ink::Accent => accent,
+                    Ink::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
+                },
+                weight: look.weight,
+                capitals: look.capitals,
+                blocky: look.blocky,
+            })
         }
     }
 
@@ -158,37 +257,26 @@ impl Painter {
     ) -> Result<()> {
         let ((w, h), scale) = (size(kind, scene.data, m), m.scale);
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        // Blocky widgets are drawn small, then every pixel becomes a square.
+        let block = if self.blocky { (scale.round() as i32).max(1) } else { 1 };
+        let drawn = Canvas::new((pw + block - 1) / block, (ph + block - 1) / block)?;
         unsafe {
-            let dc = CreateCompatibleDC(None);
-            let info = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: pw,
-                    biHeight: -ph,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits = std::ptr::null_mut();
-            let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-            let old = SelectObject(dc, bitmap.into());
-            let drawn = (|| {
-                self.target.BindDC(dc, &RECT { left: 0, top: 0, right: pw, bottom: ph })?;
-                self.target.SetDpi(96.0 * scale, 96.0 * scale);
-                self.target.BeginDraw();
-                self.target.Clear(Some(&D2D1_COLOR_F::default()));
-                let content = self.content(kind, (w, h), scene);
-                self.target.EndDraw(None, None).and(content)
-            })();
-            if drawn.is_ok() {
-                show(dc, (pw, ph), bits.cast());
+            self.target.BindDC(drawn.dc, &RECT { left: 0, top: 0, right: drawn.w, bottom: drawn.h })?;
+            self.target.SetDpi(96.0 * scale / block as f32, 96.0 * scale / block as f32);
+            self.target.BeginDraw();
+            self.target.Clear(Some(&D2D1_COLOR_F::default()));
+            let content = self.content(kind, (w, h), scene);
+            self.target.EndDraw(None, None).and(content)?;
+        }
+        if block == 1 {
+            show(drawn.dc, (pw, ph), drawn.bits);
+        } else {
+            let large = Canvas::new(pw, ph)?;
+            for i in 0..pw * ph {
+                let from = i / pw / block * drawn.w + i % pw / block;
+                unsafe { *large.bits.add(i as usize) = *drawn.bits.add(from as usize) };
             }
-            SelectObject(dc, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(dc);
-            drawn?;
+            show(large.dc, (pw, ph), large.bits);
         }
         Ok(())
     }
@@ -253,7 +341,7 @@ impl Painter {
                         Vector2 { x: (x + 1.0) * w / 2.0, y: h / 2.0 - up * (h / 2.0 - 6.0) }
                     })
                     .collect();
-                self.line(&line)?;
+                self.line(&line, s.data.accent)?;
             }
             WidgetKind::Claude => match &s.data.claude {
                 None => self.note("Claude", "Loading", w)?,
@@ -265,11 +353,32 @@ impl Painter {
                     }
                 }
             },
+            WidgetKind::Vitals => match s.data.vitals {
+                None => self.note("System", "Loading", w)?,
+                Some(v) => {
+                    let with = |load, temp: Option<u32>| match temp {
+                        Some(t) => format!("{load}%  ·  {t}°C"),
+                        None => format!("{load}%"),
+                    };
+                    let full = (100.0 * v.used / v.total.max(1.0)) as u32;
+                    let parts = [
+                        ("Processor", with(v.cpu, v.cpu_temp), v.cpu),
+                        ("Graphics", with(v.gpu, v.gpu_temp), v.gpu),
+                        ("Memory", format!("{:.1} of {:.0} GB", v.used, v.total), full),
+                    ];
+                    for (i, (name, value, percent)) in parts.into_iter().enumerate() {
+                        let y = 8.0 + 37.0 * i as f32;
+                        self.text(name, (18.0, y, 110.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
+                        self.text(&value, (128.0, y, w - 146.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
+                        self.bar(y + 23.0, w, percent, if percent >= 90 { NEARLY_OUT } else { s.data.accent })?;
+                    }
+                }
+            },
             WidgetKind::Phone => match s.data.phone {
                 Some(p) => {
                     self.text("iPhone", (18.0, 10.0, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
                     self.text(&format!("{}%", p.level), (168.0, 10.0, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-                    self.bar(34.0, w, p.level as u32, if p.level <= 20 { NEARLY_OUT } else { SOUND })?;
+                    self.bar(34.0, w, p.level as u32, if p.level <= 20 { NEARLY_OUT } else { CHARGED })?;
                     let told = if s.config.phone.is_none() {
                         "Set it up again in DeskSpace".into()
                     } else if !s.data.phone_listening {
@@ -354,7 +463,7 @@ impl Painter {
         let wide = w - 36.0;
         self.text(name, (18.0, y, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
         self.text(&format!("{used}% used"), (168.0, y, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-        self.bar(y + 24.0, w, used, if used >= 90 { NEARLY_OUT } else { CLAUDE })?;
+        self.bar(y + 24.0, w, used, if used >= 90 { NEARLY_OUT } else { s.data.accent })?;
         let resets = limit.and_then(|l| l.resets).map_or("Starts with your next message".into(), |t| {
             resets(t, s.now, s.config.clock_24h)
         });
@@ -398,7 +507,7 @@ impl Painter {
         Ok(())
     }
 
-    fn line(&self, points: &[Vector2]) -> Result<()> {
+    fn line(&self, points: &[Vector2], color: u32) -> Result<()> {
         unsafe {
             let path = self.target.GetFactory()?.CreatePathGeometry()?;
             let sink = path.Open()?;
@@ -406,7 +515,7 @@ impl Painter {
             sink.AddLines(&points[1..]);
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
             sink.Close()?;
-            for (color, alpha, thick) in [(0, 0.2, 6.0), (SOUND, 0.95, 2.5)] {
+            for (color, alpha, thick) in [(0, 0.2, 6.0), (color, 0.95, 2.5)] {
                 let brush = self.target.CreateSolidColorBrush(&rgb(color, alpha), None)?;
                 self.target.DrawGeometry(&path, &brush, thick, None);
             }
@@ -419,18 +528,22 @@ impl Painter {
     }
 
     fn text(&self, text: &str, at: Box4, size: f32, color: u32, alpha: f32, style: Style) -> Result<()> {
-        let (font, weight, align): (PCWSTR, _, _) = match style {
-            Style::Normal => (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
-            Style::Bold => (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
-            Style::Right => (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
-            Style::RightBold => {
-                (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)
-            }
-            Style::Light => {
-                (w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING)
-            }
+        let [own, large] = self.fonts.each_ref().map(|f| PCWSTR(f.as_ptr()));
+        let (font, weight, align) = match style {
+            Style::Normal => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING),
+            Style::Bold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
+            Style::Right => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
+            Style::RightBold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING),
+            Style::Light => (large, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Icon => (w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
         };
+        let icon = matches!(style, Style::Icon);
+        let weight = match self.weight {
+            Weight::Light if !icon => DWRITE_FONT_WEIGHT_LIGHT,
+            Weight::Bold if !icon => DWRITE_FONT_WEIGHT_BOLD,
+            _ => weight,
+        };
+        let color = if color == WHITE { self.ink } else { color };
         unsafe {
             let format = self.write.CreateTextFormat(
                 font,
@@ -446,7 +559,11 @@ impl Painter {
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
             format.SetTrimming(&cut, &self.write.CreateEllipsisTrimmingSign(&format)?)?;
-            let wide: Vec<u16> = text.encode_utf16().collect();
+            let wide: Vec<u16> = if self.capitals && !icon {
+                text.to_uppercase().encode_utf16().collect()
+            } else {
+                text.encode_utf16().collect()
+            };
             let layout = self.write.CreateTextLayout(&wide, &format, at.2, at.3)?;
             let shadow = self.target.CreateSolidColorBrush(&rgb(0, 0.32), None)?;
             let brush = self.target.CreateSolidColorBrush(&rgb(color, alpha), None)?;
@@ -581,6 +698,14 @@ mod tests {
         assert_eq!(resets(at(23, 9, 0), now, false), "Resets in 4d 9h, Wed 9:00 AM");
     }
 
+    #[test]
+    fn an_accent_colour_stays_itself_unless_too_dark() {
+        assert_eq!(visible(0x60CDFF), 0x60CDFF);
+        assert_eq!(visible(0x030303), 0x808080);
+        let [_, r, g, b] = visible(0x0000A0).to_be_bytes();
+        assert!(b > r && r == g && r > 80, "still blue, but lighter: {r} {g} {b}");
+    }
+
     /// Every widget over a half bright, half dark picture, to look at:
     /// `DESKSPACE_OUT=file.png cargo test --release -p deskspace sheet -- --ignored --nocapture`
     #[test]
@@ -600,10 +725,19 @@ mod tests {
             scale: 1.75,
         };
         let bars = std::array::from_fn(|i| (0.95 - i as f32 * 0.02) * (0.75 + 0.25 * (i as f32 * 1.7).sin()));
-        let data = Data { bars, phone: Some(Phone { level: 15, at: 0 }), ..Default::default() };
+        let vitals = Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5 };
+        let data = Data {
+            bars,
+            phone: Some(Phone { level: 15, at: 0 }),
+            vitals: Some(vitals),
+            accent: accent(),
+            ..Default::default()
+        };
+        // DESKSPACE_STYLE: a `Style` as JSON.
+        let look = std::env::var("DESKSPACE_STYLE").map_or_else(|_| Look::default(), |s| serde_json::from_str(&s).unwrap());
         let config = Config::default();
         let scene = Scene { config: &config, data: &data, now: Local::now(), goodnight: false };
-        let painter = Painter::new().unwrap();
+        let painter = Painter::new(&look, data.accent).unwrap();
         let (w, h) = (2560usize, 1600usize);
         let mut sheet: Vec<[u8; 4]> =
             (0..w * h).map(|i| if i % w < w / 2 { [235, 225, 170, 255] } else { [30, 18, 12, 255] }).collect();

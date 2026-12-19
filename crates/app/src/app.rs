@@ -28,6 +28,7 @@ use windows::{
             Threading::*,
         },
         UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook},
             Input::KeyboardAndMouse::*,
             Shell::*,
             WindowsAndMessaging::*,
@@ -49,6 +50,7 @@ const WM_MOVED: u32 = WM_APP + 7;
 const TIMER_MINUTE: usize = 1;
 const TIMER_WATCH: usize = 2;
 const TIMER_REBUILD: usize = 3;
+const TIMER_RESTACK: usize = 4;
 
 const HOTKEY_GOODNIGHT: i32 = 1;
 const HOTKEY_CURSOR: i32 = 2;
@@ -202,6 +204,15 @@ pub fn run() -> Result<()> {
             HANDLE(hwnd.0),
             &GUID_CONSOLE_DISPLAY_STATE,
             DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         // Another app may own a shortcut already; the tray menu still works then.
         let _ = RegisterHotKey(Some(hwnd), HOTKEY_GOODNIGHT, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, b'G' as u32);
@@ -396,6 +407,7 @@ impl App {
                 }
             }
         }
+        self.restack();
         self.paint_all();
         self.decide();
         self.refresh();
@@ -501,8 +513,16 @@ impl App {
             let x = x.clamp(m.px.x, (m.px.right() - pw).max(m.px.x));
             let y = y.clamp(m.px.y, (m.px.bottom() - ph).max(m.px.y));
             unsafe {
-                let _ = SetWindowPos(w.hwnd, Some(HWND_BOTTOM), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
+        }
+        self.restack();
+    }
+
+    /// Widgets just above the desktop, with goodnight's black between the two.
+    fn restack(&self) {
+        for &hwnd in self.widgets.iter().map(|w| &w.hwnd).chain(&self.black) {
+            desktop::lower(hwnd);
         }
     }
 
@@ -767,6 +787,21 @@ fn toggle_cursor(a: &mut App) {
     a.set_cursor();
 }
 
+/// A desktop that gets activated can rise above the widgets. Give it a moment to settle, then restack.
+unsafe extern "system" fn foreground_changed(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if desktop::is_desktop(hwnd) {
+        with_app(|a| unsafe { SetTimer(Some(a.hwnd), TIMER_RESTACK, 150, None) });
+    }
+}
+
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match msg {
@@ -777,6 +812,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_TIMER => match w.0 {
                 TIMER_MINUTE => drop(with_app(App::every_minute)),
                 TIMER_WATCH => drop(with_app(App::decide)),
+                TIMER_RESTACK => {
+                    let _ = KillTimer(Some(hwnd), TIMER_RESTACK);
+                    with_app(|a| a.restack());
+                }
                 _ => {
                     let _ = KillTimer(Some(hwnd), TIMER_REBUILD);
                     with_app(App::rebuild);

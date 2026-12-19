@@ -29,3 +29,15 @@ pub fn set(on: bool, exe: &Path) -> bool {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// Changes the real setting for a moment, so it only runs when asked for.
+    #[test]
+    #[ignore]
+    fn turns_on_and_off() {
+        assert!(!super::enabled(), "already on; not touching it");
+        assert!(super::set(true, std::path::Path::new(r"C:\a b\deskspace.exe")) && super::enabled());
+        assert!(super::set(false, std::path::Path::new("")) && !super::enabled());
+    }
+}

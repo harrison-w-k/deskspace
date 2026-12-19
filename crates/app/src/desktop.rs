@@ -80,9 +80,60 @@ pub fn black_window(m: &Monitor) -> Result<HWND> {
             None,
         )?;
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
-        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-        SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags)?;
+        lower(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
         Ok(hwnd)
+    }
+}
+
+/// Puts a window just above the desktop and below everything else, anything lowered before it included.
+pub fn lower(hwnd: HWND) {
+    unsafe {
+        // Desktop replacements keep a see-through window over the real desktop. Below it, ours would
+        // still be seen but never clicked.
+        let mut floor = GetDesktopWindow();
+        let mut next = GetTopWindow(None).and_then(|top| GetWindow(top, GW_HWNDLAST));
+        while let Ok(w) = next {
+            let mut pid = 0;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if IsWindowVisible(w).as_bool() && pid != std::process::id() {
+                if !is_desktop(w) {
+                    break;
+                }
+                floor = w;
+            }
+            next = GetWindow(w, GW_HWNDPREV);
+        }
+        let above = GetWindow(floor, GW_HWNDPREV).unwrap_or(HWND_BOTTOM);
+        if above != hwnd {
+            // Without NOOWNERZORDER everything else owned by the desktop would move along.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            let _ = SetWindowPos(hwnd, Some(above), 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+/// Explorer's desktop, or a replacement: a tool window without a title bar that fills a monitor.
+pub fn is_desktop(hwnd: HWND) -> bool {
+    unsafe {
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(hwnd, &mut class) as usize;
+        if matches!(String::from_utf16_lossy(&class[..len]).as_str(), "Progman" | "WorkerW") {
+            return true;
+        }
+        let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32);
+        let mut r = RECT::default();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetWindowRect(hwnd, &mut r).is_err()
+            || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+        {
+            return false;
+        }
+        // They stop a pixel short of the monitor's edge, so as not to count as a fullscreen app.
+        let m = info.rcMonitor;
+        let fills = r.left <= m.left + 2 && r.top <= m.top + 2 && r.right >= m.right - 2 && r.bottom >= m.bottom - 2;
+        fills && style & WS_CAPTION != WS_CAPTION && ex.contains(WS_EX_TOOLWINDOW) && !ex.contains(WS_EX_TOPMOST)
     }
 }
 

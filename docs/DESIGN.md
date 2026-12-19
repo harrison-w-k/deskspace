@@ -43,3 +43,13 @@ Monitor identity matches Little Big Mouse's, so its saved layouts are used until
 Small layered windows at the bottom of the window stack, redrawn only when their content changes.
 - Claude usage is counted from Claude Code's local logs. Plan-limit percentages are not in them.
 - Calendar takes a secret iCal address or ShadowDesk's Apps Script address, stored encrypted (DPAPI).
+
+## Found while testing live
+
+- After Win+D, Windows 11 draws the wallpaper over desktop widgets unless a window covers the space behind
+  the icons. `desktop::anchor` is that window, fully see-through.
+- Behind the icons only GPU-presented content shows, so goodnight's black sits above the icons instead.
+- Desktop replacements such as rustyfiles keep a see-through window over the desktop that takes clicks.
+  `desktop::lower` places widgets just above it, again each time a desktop is activated.
+- `MF_LOW_LATENCY` saves 60 MB RAM and 75 MB GPU memory on 4K video. `frames_come_in_order` checks its one
+  risk, frames out of order.

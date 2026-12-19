@@ -1,5 +1,4 @@
-use super::screens::snap;
-use crate::{Settings, Tab, arrows, find, ui};
+use crate::{Settings, Tab, arrows, find, snap, ui};
 use deskspace_core::{
     Rect as Mm, WidgetKind,
     config::{Countdown, Face, PHONE_PORT, Position, Vital, WorldClock},
@@ -63,6 +62,7 @@ impl Settings {
         }
         self.arrange(ui);
         ui.add_space(14.0);
+        ui::card(ui, "", "", |ui| self.snapping(ui));
         ui::card(ui, "Shown on the desktop", "", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for kind in WidgetKind::ALL {
@@ -88,14 +88,17 @@ impl Settings {
             .into_iter()
             .filter(|(_, on, _)| *on == self.picked)
             .map(|(kind, _, at)| {
-                let corner = vec2((at.x - m.px.x) as f32, (at.y - m.px.y) as f32) * k;
-                (kind, Rect::from_min_size(area.min + corner, vec2(at.w as f32, at.h as f32) * k))
+                // In pixels from the corner of its screen.
+                (kind, Mm { x: (at.x - m.px.x) as f64, y: (at.y - m.px.y) as f64, w: at.w as f64, h: at.h as f64 })
             })
             .collect();
         // It is much wider than the others, so it goes under them.
         here.sort_by_key(|(kind, _)| *kind != WidgetKind::Visualizer);
+        let all = Mm { x: 0.0, y: 0.0, w: m.px.w as f64, h: m.px.h as f64 };
         let mut moved = None;
-        for &(kind, rect) in &here {
+        let mut on = [None, None];
+        for &(kind, px) in &here {
+            let rect = Rect::from_min_size(area.min + vec2(px.x as f32, px.y as f32) * k, vec2(px.w as f32, px.h as f32) * k);
             let r = ui.interact(rect, ui.scope_id().with(("widget", kind.label())), Sense::click_and_drag());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, kind.label()));
             let (w, h) = place::full_size(&self.config, kind, &m);
@@ -107,37 +110,44 @@ impl Settings {
             if r.clicked() {
                 self.open = Some(kind);
             }
-            let mut by = r.drag_delta();
-            if r.has_focus() {
-                // One point of this picture at a time.
-                by += arrows(ui);
-            }
             if r.hovered() && !r.dragged() {
                 r.clone().on_hover_text(kind.label());
             }
-            if by == Vec2::ZERO && !r.drag_stopped() {
+            if r.drag_started() {
+                self.held = Some(snap::Held::new(px));
+            }
+            let inside = |mut at: Mm| {
+                at.x = at.x.clamp(0.0, (all.w - at.w).max(0.0));
+                at.y = at.y.clamp(0.0, (all.h - at.h).max(0.0));
+                at
+            };
+            let at = if r.dragged() && let Some(held) = &mut self.held {
+                let by = r.drag_delta() / k;
+                let mut at = inside(held.drag(by.x as f64, by.y as f64));
+                if self.config.snap {
+                    let [edge, gap] = [place::EDGE, place::GAP].map(|d| (d * m.scale) as f64);
+                    let mut lines: snap::Lines = [all.w, all.h].map(|end| vec![(0.0, edge), (1.0, end - edge)]);
+                    snap::along(&mut lines, &all);
+                    for (_, o) in here.iter().filter(|o| o.0 != kind) {
+                        snap::along(&mut lines, o);
+                        snap::beside(&mut lines, o, gap);
+                    }
+                    (at, on) = held.snap(at, &lines, (snap::NEAR / k) as f64);
+                }
+                inside(at)
+            } else {
+                // One point of this picture at a time.
+                let by = if r.has_focus() { arrows(ui) / k } else { Vec2::ZERO };
+                inside(Mm { x: px.x + by.x as f64, y: px.y + by.y as f64, ..px })
+            };
+            if at == px {
                 continue;
             }
-            // From the saved place, not the one rounded to pixels, or slow drags would creep.
-            let put = place::chosen(&self.config, kind).filter(|p| p.monitor == m.key);
-            let from = put.map_or(rect.min - area.min, |p| vec2(p.x as f32 * area.width(), p.y as f32 * area.height()));
-            let to = from + by;
-            let mut at = Mm { x: to.x as f64, y: to.y as f64, w: rect.width() as f64, h: rect.height() as f64 };
-            let all = Mm { x: 0.0, y: 0.0, w: area.width() as f64, h: area.height() as f64 };
-            if r.drag_stopped() {
-                let mut others = vec![all];
-                others.extend(here.iter().filter(|(k, _)| *k != kind).map(|(_, r)| Mm {
-                    x: (r.min.x - area.min.x) as f64,
-                    y: (r.min.y - area.min.y) as f64,
-                    w: r.width() as f64,
-                    h: r.height() as f64,
-                }));
-                snap(&mut at, &others);
-            }
-            let x = at.x.clamp(0.0, (all.w - at.w).max(0.0)) / all.w;
-            let y = at.y.clamp(0.0, (all.h - at.h).max(0.0)) / all.h;
+            let (x, y) = (at.x / all.w, at.y / all.h);
             moved = Some((kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y }));
         }
+        let [x, y] = on;
+        snap::draw(&paint, x.map(|x| area.min.x + x as f32 * k), y.map(|y| area.min.y + y as f32 * k), ui::accent(ui));
         if let Some((kind, place)) = moved {
             self.config.widgets.insert(kind, place.assigned.clone());
             self.config.places.insert(kind, place);
@@ -425,7 +435,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         ctx.set_fonts(ui::fonts());
-        let config = Config { widgets: [(WidgetKind::Clock, None)].into(), ..Default::default() };
+        let config = Config { snap: false, widgets: [(WidgetKind::Clock, None)].into(), ..Default::default() };
         let mut s = Settings::new(&ctx, config, [86, 204, 164]);
         s.mons = vec![mon("main", 0, true), mon("side", 2000, false)];
         s.picked = 0;
@@ -468,6 +478,17 @@ mod tests {
         assert!((p.x - (1676.0 / 2000.0 - 240.0 / 600.0)).abs() < 0.01, "{p:?}");
         assert!((p.y - (24.0 / 1000.0 + 100.0 / 300.0)).abs() < 0.01, "{p:?}");
         let at = place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m));
-        assert_eq!(at[0].2.x, (p.x * 2000.0) as i32);
+        assert_eq!(at[0].2.x, (p.x * 2000.0).round() as i32);
+        // With snapping, 4 points short of the margin is close enough. Down, it stays as high as it was.
+        s.config.snap = true;
+        let left = to - vec2((at[0].2.x - 24) as f32 * wide - 4.0, 0.0);
+        frame(&mut s, vec![egui::Event::PointerMoved(to)]);
+        frame(&mut s, vec![button(to, true)]);
+        for i in 1..=20 {
+            frame(&mut s, vec![egui::Event::PointerMoved(to + (left - to) * (i as f32 / 20.0))]);
+        }
+        frame(&mut s, vec![button(left, false)]);
+        let now = place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m));
+        assert_eq!((now[0].2.x, now[0].2.y), (24, at[0].2.y));
     }
 }

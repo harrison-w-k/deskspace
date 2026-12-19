@@ -353,6 +353,8 @@ pub struct City {
 #[serde(default)]
 pub struct Config {
     pub cursor: bool,
+    /// Widgets and screens line up with what is near while they are dragged in the settings.
+    pub snap: bool,
     /// Monitor set -> monitor -> its place in the room, in millimetres.
     pub layouts: BTreeMap<String, BTreeMap<String, Rect>>,
     /// Monitor -> how it is turned.
@@ -418,6 +420,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             cursor: true,
+            snap: true,
             layouts: BTreeMap::new(),
             angles: BTreeMap::new(),
             wallpaper: Wallpaper::Windows,

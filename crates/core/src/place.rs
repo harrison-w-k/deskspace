@@ -5,6 +5,10 @@ use crate::{Config, Monitor, Px, WidgetKind, config::{Face, Position}};
 /// The height at which a long note is cut off.
 pub const NOTE_MOST: f32 = 264.0;
 
+/// From a widget to the edge of its screen and to the next widget, at 100% scaling.
+pub const EDGE: f32 = 24.0;
+pub const GAP: f32 = 12.0;
+
 /// Width and height at 100% scaling and normal size, when it has everything to show.
 pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
     match kind {
@@ -78,7 +82,7 @@ pub fn widgets(
             let m = &mons[on];
             let (w, h) = sized(kind, m);
             let at = match put {
-                Some((_, p)) => Some((m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32)),
+                Some((_, p)) => Some((m.px.x + (p.x * m.px.w as f64).round() as i32, m.px.y + (p.y * m.px.h as f64).round() as i32)),
                 // In the middle, clear of the taskbar.
                 None if kind == WidgetKind::Visualizer => Some((m.px.x + (m.px.w - w) / 2, m.px.y + m.px.h * 9 / 10 - h)),
                 None => None,
@@ -90,7 +94,7 @@ pub fn widgets(
         let (kind, on, None) = all[i] else { continue };
         let m = &mons[on];
         let (w, h) = sized(kind, m);
-        let [edge, gap, taskbar] = [24.0, 12.0, 48.0].map(|d| (d * m.scale) as i32);
+        let [edge, gap, taskbar] = [EDGE, GAP, 48.0].map(|d| (d * m.scale) as i32);
         let first = (m.px.right() - w - edge, m.px.y + edge);
         let (mut x, mut y) = first;
         let free = loop {

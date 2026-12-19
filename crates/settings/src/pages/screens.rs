@@ -1,4 +1,4 @@
-use crate::{Settings, arrows, ui};
+use crate::{Settings, arrows, snap, ui};
 use deskspace_core::{Rect, layout, monitor, placed_monitors};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 
@@ -10,7 +10,11 @@ impl Settings {
 
     pub fn screens(&mut self, ui: &mut Ui) {
         ui::header(ui, "Screens", "Drag the screens to match where they really are on your desk. Sizes are true to scale.");
-        let mut moved = ui::card(ui, "", "", |ui| self.desk(ui));
+        let mut moved = ui::card(ui, "", "", |ui| {
+            let moved = self.desk(ui);
+            self.snapping(ui);
+            moved
+        });
         let name = self.mons[self.picked].name.clone();
         let number = |ui: &mut Ui, name: &str, value: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64, unit: &str| {
             let field = DragValue::new(value).range(range).speed(speed).max_decimals(1).suffix(unit);
@@ -69,6 +73,12 @@ impl Settings {
         });
     }
 
+    /// The switch on both pages where things are dragged.
+    pub fn snapping(&mut self, ui: &mut Ui) {
+        let help = "Screens and widgets line up with each other while you drag them. The arrow keys always move freely";
+        ui::row(ui, "Snap into place", help, |ui| ui::toggle(ui, &mut self.config.snap, "Snap into place"));
+    }
+
     /// The desk seen from the front. Returns whether a screen was moved.
     fn desk(&mut self, ui: &mut Ui) -> bool {
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 300.0), Sense::hover());
@@ -83,6 +93,7 @@ impl Settings {
         let scale = ((area.width() - 40.0) as f64 / all.w).min((area.height() - 24.0) as f64 / all.h) as f32;
         let middle = pos2((all.x + all.w / 2.0) as f32, (all.y + all.h / 2.0) as f32);
         let mut moved = false;
+        let mut on = [None, None];
         for i in 0..self.mons.len() {
             let m = &self.mons[i];
             let corner = area.center() + (pos2(m.mm.x as f32, m.mm.y as f32) - middle) * scale;
@@ -114,56 +125,37 @@ impl Settings {
                 paint.add(egui::Shape::closed_line(outline.to_vec(), Stroke::new(1.5, accent)));
             }
 
-            let mut by = Vec2::ZERO;
-            if r.dragged() {
-                by = r.drag_delta() / scale;
-            } else if r.has_focus() {
-                by = arrows(ui); // 1 mm at a time
+            if r.drag_started() {
+                self.held = Some(snap::Held::new(self.mons[i].mm));
             }
-            if by != Vec2::ZERO {
+            if r.dragged() && let Some(held) = &mut self.held {
+                let by = r.drag_delta() / scale;
+                let mut at = held.drag(by.x as f64, by.y as f64);
+                if self.config.snap {
+                    let mut lines = snap::Lines::default();
+                    for (_, o) in self.mons.iter().enumerate().filter(|(j, _)| *j != i) {
+                        snap::along(&mut lines, &o.mm);
+                        snap::beside(&mut lines, &o.mm, 0.0);
+                    }
+                    (at, on) = held.snap(at, &lines, (snap::NEAR / scale) as f64);
+                }
+                moved |= self.mons[i].mm != at;
+                self.mons[i].mm = at;
+            } else if r.has_focus() {
+                let by = arrows(ui); // 1 mm at a time
                 self.mons[i].mm.x += by.x as f64;
                 self.mons[i].mm.y += by.y as f64;
-                moved = true;
-            }
-            if r.drag_stopped() {
-                let others: Vec<_> = (0..self.mons.len()).filter(|&j| j != i).map(|j| self.mons[j].mm).collect();
-                snap(&mut self.mons[i].mm, &others);
-                moved = true;
+                moved |= by != Vec2::ZERO;
             }
         }
+        let spot = |v: f64, middle: f32, center: f32| center + (v as f32 - middle) * scale;
+        let [x, y] = on;
+        snap::draw(
+            &paint,
+            x.map(|x| spot(x, middle.x, area.center().x)),
+            y.map(|y| spot(y, middle.y, area.center().y)),
+            ui::accent(ui),
+        );
         moved
-    }
-}
-
-/// Lines a dropped screen up with its neighbours when it is within 6 mm of doing so.
-pub fn snap(m: &mut Rect, others: &[Rect]) {
-    let nearest = |from: [f64; 2], to: Vec<f64>| {
-        from.into_iter()
-            .flat_map(|a| to.iter().map(move |b| b - a))
-            .filter(|d| d.abs() < 6.0)
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
-            .unwrap_or(0.0)
-    };
-    let (dx, dy) = (
-        nearest([m.x, m.right()], others.iter().flat_map(|o| [o.x, o.right()]).collect()),
-        nearest([m.y, m.bottom()], others.iter().flat_map(|o| [o.y, o.bottom()]).collect()),
-    );
-    m.x += dx;
-    m.y += dy;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snaps_to_near_edges_only() {
-        let laptop = Rect { x: 0.0, y: 0.0, w: 344.0, h: 215.0 };
-        let mut m = Rect { x: 347.0, y: 40.0, w: 527.0, h: 296.0 };
-        snap(&mut m, &[laptop]);
-        assert_eq!((m.x, m.y), (344.0, 40.0));
-        let mut far = Rect { x: 360.0, y: -300.0, w: 527.0, h: 296.0 };
-        snap(&mut far, &[laptop]);
-        assert_eq!((far.x, far.y), (360.0, -296.0));
     }
 }

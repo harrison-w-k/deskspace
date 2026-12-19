@@ -16,6 +16,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Screens**: starts from LittleBigMouse's saved layout if it has one for the connected monitors.
   Give a monitor its angles (turned, tilted back, leaning) and every wallpaper lines up as seen from about 60 cm in
   front of the middle of all screens.
+- **Snap into place** (Screens and Widgets): what you drag lines up with the edges and middles around it, with a guide
+  line. Widgets also keep the usual spacing. Turn it off on either page; the arrow keys never snap.
 - **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
   *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
   text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.

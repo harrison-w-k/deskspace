@@ -8,6 +8,7 @@ mod pages;
 mod pictures;
 mod sample;
 mod shot;
+mod snap;
 mod system;
 mod ui;
 mod workshop;
@@ -98,6 +99,8 @@ struct Settings {
     error: Option<String>,
     mons: Vec<Monitor>,
     picked: usize,
+    /// The widget or screen being dragged.
+    held: Option<snap::Held>,
     startup: bool,
     news: News,
     newer: Receiver<News>,
@@ -192,6 +195,7 @@ impl Settings {
             tab: Tab::Wallpaper,
             part: Part::Gallery,
             picked: main_screen(&mons),
+            held: None,
             mons,
             saved: config.clone(),
             changed_at: None,

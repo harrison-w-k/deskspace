@@ -14,8 +14,13 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 | Ctrl+Alt+Shift+M | Cursor alignment off and on |
 
 - **Screens**: starts from LittleBigMouse's saved layout if it has one for the connected monitors.
-- **Wallpaper**: a picture, a video, or a built-in effect. Wallpaper Engine's *video* wallpapers are ordinary
-  files under `steamapps/workshop/content/431960`. Its *scene* and *web* wallpapers are not supported.
+- **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
+  *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
+  text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.
+- **Depth follows** the mouse or your head, so the screens look like windows. The Room effect is a real 3D space;
+  scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
+  `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
+  camera is on only while the wallpaper can be seen.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
 - **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
   it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
@@ -31,6 +36,9 @@ Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wal
 | Widgets, still wallpaper | 13 MB | under 1% |
 | plus the visualizer, while sound plays | +1 MB | +6% |
 | plus an effect | +39 MB | +2-3% |
+| plus the Room effect, following your head | +39 MB | +2% |
+| plus a Wallpaper Engine scene | +130-170 MB | +1-5% |
+| plus the head tracker (a separate Python program) | about 830 MB reserved, 125 MB in use | +11% |
 | plus a 4K 30 fps video | +124-134 MB, and 240 MB of shared GPU memory | +5-12% |
 | Settings window, while open | +55 MB | |
 

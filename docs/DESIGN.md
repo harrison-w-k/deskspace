@@ -4,7 +4,7 @@ One lean background app replacing Little Big Mouse, Wallpaper Engine (images, vi
 and a widgets app. The point is RAM and CPU.
 
 ## Decisions
-- Wallpapers: images, videos, built-in effects. Wallpaper Engine "scene" files come later.
+- Wallpapers: images, videos, built-in effects. Wallpaper Engine scenes, as far as `scene.rs` goes.
 - One image or video spans all screens at true physical scale, gaps between screens included.
 - A screen with a maximized app stops animating; the others keep going.
 - On battery: always the most efficient mode.
@@ -12,7 +12,8 @@ and a widgets app. The point is RAM and CPU.
   Its button sits on one chosen monitor.
 - Widgets: clock, date, media, audio visualizer, weather, Claude plan limits, Google Calendar.
 - Background app, with a popup window to work on it.
-- Later: ShadowDesk head-tracking parallax, phone widgets, 3D space, scene files.
+- Depth that follows the head or the mouse, and a 3D room.
+- Later: phone widgets, more of scene files.
 
 ## Approaches considered
 - **Rust + Win32 (picked):** as small as C++, safer, toolchain already installed.
@@ -38,6 +39,18 @@ Monitor identity matches Little Big Mouse's, so its saved layouts are used until
   feeds every monitor; each draws its own crop.
 - When nothing should animate (battery, lock, display off, all covered, goodnight) the decoder and
   GPU device are released and the still shows.
+
+### Depth
+`view.rs` turns the mouse or the tracker's poses into an eye position in millimetres. Something `d` mm behind the
+glass slides by `(home - eye) * d / (600 + d)`, which is nothing at home, so stills match the first moving frame.
+The tracker is the user's own Python program, started in a job object so it and the camera die with the player.
+
+### Wallpaper Engine scenes
+- `package.rs` reads `scene.pkg` and `.tex`. The files come from strangers, so every length is checked.
+- `scene.rs` draws each layer once. Effects only move the point looked at or change its colour, so one shader runs
+  the whole chain, backwards for the point and forwards for the colour, with no pictures in between.
+- Pictures are kept at the size they are shown. An unknown effect is skipped; a plain or see-through layer with one
+  is left out, since it would be a white box.
 
 ### Widgets
 Small layered windows at the bottom of the window stack, redrawn only when their content changes.

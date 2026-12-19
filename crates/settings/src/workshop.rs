@@ -32,7 +32,14 @@ fn libraries(list: &str) -> Vec<PathBuf> {
     list.lines().filter_map(path).collect()
 }
 
-fn read(folder: &Path) -> Option<(String, Wallpaper)> {
+pub struct Found {
+    pub title: String,
+    pub wallpaper: Wallpaper,
+    /// The picture its maker gave it.
+    pub preview: Option<PathBuf>,
+}
+
+fn read(folder: &Path) -> Option<Found> {
     let text = fs::read_to_string(folder.join("project.json")).ok()?;
     let project: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let wallpaper = match project["type"].as_str()?.to_lowercase().as_str() {
@@ -56,11 +63,13 @@ fn read(folder: &Path) -> Option<(String, Wallpaper)> {
     let title = title.trim();
     let id = folder.file_name()?.to_string_lossy();
     let readable = title.chars().filter(|c| c.is_alphabetic()).count() > 2;
-    Some((if readable { title.to_string() } else { format!("Workshop {id}") }, wallpaper))
+    let title = if readable { title.to_string() } else { format!("Workshop {id}") };
+    let preview = project["preview"].as_str().and_then(|p| Path::new(p).file_name()).map(|p| folder.join(p));
+    Some(Found { title, wallpaper, preview })
 }
 
-/// Titles and what to show for them, in alphabetical order.
-pub fn installed() -> Vec<(String, Wallpaper)> {
+/// In alphabetical order.
+pub fn installed() -> Vec<Found> {
     let Some(steam) = steam() else { return vec![] };
     let list = fs::read_to_string(steam.join(r"steamapps\libraryfolders.vdf")).unwrap_or_default();
     let mut folders = libraries(&list);
@@ -70,9 +79,9 @@ pub fn installed() -> Vec<(String, Wallpaper)> {
         .filter_map(|f| fs::read_dir(f.join(WORKSHOP)).ok())
         .flat_map(|entries| entries.flatten().filter_map(|e| read(&e.path())))
         .collect();
-    all.sort_by_key(|(title, _)| title.to_lowercase());
+    all.sort_by_key(|f| f.title.to_lowercase());
     // Steam's own folder is usually in the list too, spelled another way.
-    all.dedup_by_key(|(title, _)| title.clone());
+    all.dedup_by_key(|f| f.title.clone());
     all
 }
 

@@ -1,12 +1,12 @@
 //! Upcoming events from a Google Calendar secret iCal address, or ShadowDesk's Apps Script address.
 
-use chrono::{DateTime, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
+use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use deskspace_core::http;
 use rrule::{RRuleSet, Tz};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-/// How far ahead to look.
+/// How far ahead to list events.
 const DAYS: i64 = 7;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +19,15 @@ pub struct Event {
     pub color: Option<u32>,
 }
 
-pub fn fetch(url: &str, now: DateTime<Local>) -> Result<Vec<Event>, String> {
+#[derive(Debug, Default)]
+pub struct Agenda {
+    /// Still to come or under way, soonest first.
+    pub events: Vec<Event>,
+    /// Days of this month, past ones too, that have something on them.
+    pub busy: BTreeSet<NaiveDate>,
+}
+
+pub fn fetch(url: &str, now: DateTime<Local>) -> Result<Agenda, String> {
     let body = http::get(url)?;
     if body.trim_ascii_start().starts_with(b"{") {
         parse_script(&body, now)
@@ -28,13 +36,26 @@ pub fn fetch(url: &str, now: DateTime<Local>) -> Result<Vec<Event>, String> {
     }
 }
 
-/// Still to come or under way, soonest first.
-fn tidy(mut events: Vec<Event>, now: DateTime<Local>) -> Vec<Event> {
+/// The first of this month and of the next.
+fn month(now: DateTime<Local>) -> [NaiveDate; 2] {
+    let first = now.date_naive().with_day(1).unwrap_or_default();
+    [first, first + Months::new(1)]
+}
+
+fn tidy(mut events: Vec<Event>, now: DateTime<Local>) -> Agenda {
+    let [first, next] = month(now);
+    let mut busy = BTreeSet::new();
+    for e in &events {
+        // One that ends at midnight isn't on the day that starts then.
+        let last = (e.end - Duration::seconds(1)).max(e.start).date_naive();
+        let days = e.start.date_naive().max(first).iter_days();
+        busy.extend(days.take_while(|&d| d <= last && d < next));
+    }
     let until = now + Duration::days(DAYS);
     events.retain(|e| e.end > now && e.start < until);
     events.sort_by(|a, b| (a.start, !a.all_day, &a.title).cmp(&(b.start, !b.all_day, &b.title)));
     events.truncate(20);
-    events
+    Agenda { events, busy }
 }
 
 fn local(t: NaiveDateTime) -> DateTime<Local> {
@@ -50,7 +71,7 @@ fn hex(color: &str) -> Option<u32> {
     u32::from_str_radix(color.strip_prefix('#')?.get(..6)?, 16).ok()
 }
 
-fn parse_script(body: &[u8], now: DateTime<Local>) -> Result<Vec<Event>, String> {
+fn parse_script(body: &[u8], now: DateTime<Local>) -> Result<Agenda, String> {
     #[derive(Deserialize)]
     struct Reply {
         #[serde(default)]
@@ -173,7 +194,7 @@ struct Raw {
     cancelled: bool,
 }
 
-fn parse_ics(text: &str, now: DateTime<Local>) -> Result<Vec<Event>, String> {
+fn parse_ics(text: &str, now: DateTime<Local>) -> Result<Agenda, String> {
     if !text.trim_start().starts_with("BEGIN:VCALENDAR") {
         return Err("the address doesn't lead to a calendar".into());
     }
@@ -244,7 +265,7 @@ fn parse_ics(text: &str, now: DateTime<Local>) -> Result<Vec<Event>, String> {
     Ok(tidy(events, now))
 }
 
-/// Every start that could show now or within the next days.
+/// Every start that could show now, within the next days or in this month.
 fn times(r: &Raw, start: Moment, length: Duration, now: DateTime<Local>) -> Vec<DateTime<Tz>> {
     let Some(rule) = r.rule.as_ref().filter(|_| r.replaces.is_none()) else {
         return std::iter::once(start.at).chain(r.extra.iter().copied()).collect();
@@ -269,9 +290,10 @@ fn times(r: &Raw, start: Moment, length: Duration, now: DateTime<Local>) -> Vec<
     };
     let set = r.skip.iter().fold(set, |s, &d| s.exdate(d));
     let set = r.extra.iter().fold(set, |s, &d| s.rdate(d));
-    let from = (now - length - Duration::days(1)).with_timezone(&Tz::UTC);
-    let to = (now + Duration::days(DAYS)).with_timezone(&Tz::UTC);
-    set.after(from).before(to).all(100).dates
+    let [first, next] = month(now).map(|d| local(d.and_time(NaiveTime::MIN)));
+    let from = (first - length - Duration::days(1)).with_timezone(&Tz::UTC);
+    let to = (now + Duration::days(DAYS)).max(next).with_timezone(&Tz::UTC);
+    set.after(from).before(to).all(1000).dates
 }
 
 #[cfg(test)]
@@ -297,7 +319,7 @@ END:VCALENDAR\r\n";
 
     #[test]
     fn repeats_moves_skips_and_whole_days() {
-        let got = parse_ics(ICS, at("2026-12-18T20:00:00-08:00")).unwrap();
+        let Agenda { events: got, busy } = parse_ics(ICS, at("2026-12-18T20:00:00-08:00")).unwrap();
         let titles: Vec<_> = got.iter().map(|e| e.title.as_str()).collect();
         // Tuesday the 22nd is skipped and Thursday the 24th is moved, so no plain lecture is left.
         assert_eq!(titles, ["Trip", "Birthday", "Moved"]);
@@ -305,8 +327,11 @@ END:VCALENDAR\r\n";
         assert_eq!(got[0].end - got[0].start, Duration::days(2));
         assert_eq!(got[2].start, at("2026-12-24T14:00:00-08:00"));
         assert_eq!(got[2].end, at("2026-12-24T15:30:00-08:00"));
+        // Lectures of the whole month, the two days of the trip, the birthday and the moved one.
+        let days: Vec<_> = busy.iter().map(|d| d.day()).collect();
+        assert_eq!(days, [1, 3, 8, 10, 15, 17, 20, 21, 23, 24, 29, 31]);
 
-        let earlier = parse_ics(ICS, at("2026-12-15T10:30:00-08:00")).unwrap();
+        let earlier = parse_ics(ICS, at("2026-12-15T10:30:00-08:00")).unwrap().events;
         assert_eq!(earlier[0].title, "MATH 10, lecture"); // under way
         assert_eq!(earlier[0].location, "Library Hall");
         assert_eq!(earlier[0].start, at("2026-12-15T10:00:00-08:00"));
@@ -314,7 +339,7 @@ END:VCALENDAR\r\n";
 
     #[test]
     fn repeating_times_follow_daylight_saving() {
-        let got = parse_ics(ICS, at("2026-10-29T08:00:00-07:00")).unwrap();
+        let got = parse_ics(ICS, at("2026-10-29T08:00:00-07:00")).unwrap().events;
         assert_eq!(got[0].start, at("2026-10-29T10:00:00-07:00"));
         assert_eq!(got[1].start, at("2026-11-03T10:00:00-08:00"));
     }
@@ -325,7 +350,7 @@ END:VCALENDAR\r\n";
             {"title":"Lab","start":"2026-12-19T18:00:00Z","end":"2026-12-19T19:00:00Z","color":"#4b99d2","location":""},
             {"title":"Off","start":"2026-12-19","end":"2026-12-19","all_day":true},
             {"title":"odd","start":"??"}]}"##;
-        let got = parse_script(body, at("2026-12-18T20:00:00-08:00")).unwrap();
+        let got = parse_script(body, at("2026-12-18T20:00:00-08:00")).unwrap().events;
         assert_eq!(got.len(), 2);
         assert_eq!(got.iter().find(|e| e.title == "Lab").unwrap().color, Some(0x4b99d2));
         assert!(parse_script(br#"{"error":"x"}"#, Local::now()).is_err());

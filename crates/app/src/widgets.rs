@@ -8,7 +8,7 @@ use crate::{
     vitals::Vitals,
     weather::Weather,
 };
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Local, NaiveDate};
 use deskspace_core::{Config, Monitor, WidgetKind, config::{Ink, Phone, Style as Look, Weight}, place::{self, full_size}};
 use windows::{
     Win32::{
@@ -26,10 +26,17 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+#[path = "extras.rs"]
+mod extras;
+
 #[derive(Default)]
 pub struct Data {
     pub weather: Option<std::result::Result<Weather, String>>,
     pub calendar: Option<std::result::Result<Vec<Event>, String>>,
+    /// Days of this month with events.
+    pub busy: std::collections::BTreeSet<NaiveDate>,
+    /// From `Painter::note_height`.
+    pub note_height: f32,
     pub claude: Option<std::result::Result<Limits, String>>,
     pub bars: Bars,
     pub media: Option<Media>,
@@ -53,6 +60,9 @@ type Box4 = (f32, f32, f32, f32);
 pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
     let (w, h) = full_size(config, kind, m);
     let h = match kind {
+        kind if extras::unset(config, kind) => 52.0,
+        WidgetKind::Note => data.note_height,
+        WidgetKind::Weather if !matches!(data.weather, Some(Ok(_))) => 84.0,
         WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
         WidgetKind::Vitals if data.vitals.is_none() => 52.0,
         WidgetKind::Phone if data.phone.is_none() => 52.0,
@@ -63,6 +73,16 @@ pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32
         _ => h,
     };
     (w, h)
+}
+
+/// Has nothing to show until something is chosen in the settings, which a click opens.
+pub fn unset(config: &Config, kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind::Weather => config.city.is_none(),
+        WidgetKind::Calendar => config.calendar.is_none(),
+        WidgetKind::Phone => config.phone.is_none(),
+        _ => extras::unset(config, kind),
+    }
 }
 
 /// How far the visualizer's line is from the middle, -1 to 1, at `x` from -1 to 1 along it. `far` is the same
@@ -288,13 +308,7 @@ impl Painter {
             let (color, alpha) = if s.goodnight { (0x3A3F4A, 0.6) } else { (WHITE, 0.92) };
             return self.icon("\u{E708}", (0.0, 0.0, w, h), 20.0, color, alpha);
         }
-        let unset = match kind {
-            WidgetKind::Weather => s.config.city.is_none(),
-            WidgetKind::Calendar => s.config.calendar.is_none(),
-            WidgetKind::Phone => s.config.phone.is_none(),
-            _ => false,
-        };
-        if unset {
+        if unset(s.config, kind) {
             self.clickable((0.0, 0.0, w, h))?; // opens the settings
         }
         let line = |y: f32, h: f32| (18.0, y, w - 36.0, h);
@@ -320,6 +334,9 @@ impl Painter {
                     let range = format!("{}° / {}°", now.high, now.low);
                     self.text(&range, right(32.0), 13.0, WHITE, 0.7, Style::Right)?;
                     self.text(&c.name, right(51.0), 12.0, WHITE, 0.55, Style::Right)?;
+                    if s.config.forecast {
+                        self.forecast(&now.next, w)?;
+                    }
                 }
                 (Some(_), Some(Err(e))) => self.note("Weather", e, w)?,
                 (Some(_), None) => self.note("Weather", "Loading", w)?,
@@ -354,25 +371,9 @@ impl Painter {
                 }
             },
             WidgetKind::Vitals => match s.data.vitals {
+                _ if s.config.vitals.is_empty() => self.note("System", "Choose rows in DeskSpace", w)?,
                 None => self.note("System", "Loading", w)?,
-                Some(v) => {
-                    let with = |load, temp: Option<u32>| match temp {
-                        Some(t) => format!("{load}%  ·  {t}°C"),
-                        None => format!("{load}%"),
-                    };
-                    let full = (100.0 * v.used / v.total.max(1.0)) as u32;
-                    let parts = [
-                        ("Processor", with(v.cpu, v.cpu_temp), v.cpu),
-                        ("Graphics", with(v.gpu, v.gpu_temp), v.gpu),
-                        ("Memory", format!("{:.1} of {:.0} GB", v.used, v.total), full),
-                    ];
-                    for (i, (name, value, percent)) in parts.into_iter().enumerate() {
-                        let y = 8.0 + 37.0 * i as f32;
-                        self.text(name, (18.0, y, 110.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
-                        self.text(&value, (128.0, y, w - 146.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-                        self.bar(y + 23.0, w, percent, if percent >= 90 { NEARLY_OUT } else { s.data.accent })?;
-                    }
-                }
+                Some(v) => self.vitals(&v, s, w)?,
             },
             WidgetKind::Phone => match s.data.phone {
                 Some(p) => {
@@ -411,7 +412,10 @@ impl Painter {
                     }
                 }
             },
-            WidgetKind::Month | WidgetKind::Note | WidgetKind::Countdown | WidgetKind::World => self.note(kind.label(), "Soon", w)?,
+            WidgetKind::Month => self.month(s, w, h)?,
+            WidgetKind::Note => self.jotting(s, w)?,
+            WidgetKind::Countdown => self.countdown(s, w)?,
+            WidgetKind::World => self.world(s, w)?,
             WidgetKind::Goodnight => {}
         }
         Ok(())
@@ -535,7 +539,12 @@ impl Painter {
             Style::Bold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Right => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
             Style::RightBold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING),
+            Style::Center => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             Style::Light => (large, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING),
+            // The weather's glyphs aren't in the icon font, whose own are all in the private range.
+            Style::Icon if !text.starts_with(|c| matches!(c, '\u{E000}'..='\u{F8FF}')) => {
+                (w!("Segoe UI Emoji"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)
+            }
             Style::Icon => (w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
         };
         let icon = matches!(style, Style::Icon);
@@ -585,6 +594,7 @@ enum Style {
     Light,
     Right,
     RightBold,
+    Center,
     Icon,
 }
 
@@ -726,7 +736,7 @@ mod tests {
             scale: 1.75,
         };
         let bars = std::array::from_fn(|i| (0.95 - i as f32 * 0.02) * (0.75 + 0.25 * (i as f32 * 1.7).sin()));
-        let vitals = Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5 };
+        let vitals = Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5, ..Default::default() };
         let data = Data {
             bars,
             phone: Some(Phone { level: 15, at: 0 }),

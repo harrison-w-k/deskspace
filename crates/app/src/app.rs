@@ -6,7 +6,7 @@ use crate::{
     desktop, media, phone, spectrum, vitals, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
-use chrono::{Local, Timelike};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
     config::{Follow, Phone},
@@ -70,7 +70,7 @@ const WIDGET_CLASS: PCWSTR = w!("DeskSpaceWidget");
 
 enum News {
     Weather(std::result::Result<weather::Weather, String>),
-    Calendar(std::result::Result<Vec<calendar::Event>, String>),
+    Calendar(std::result::Result<calendar::Agenda, String>),
     Claude(std::result::Result<claude::Limits, String>),
     Media(Option<media::Media>),
     Phone(u8),
@@ -106,6 +106,8 @@ struct App {
     widgets: Vec<Widget>,
     painter: Option<Painter>,
     data: Data,
+    /// The day the widgets were last painted for.
+    day: NaiveDate,
     due: BTreeMap<WidgetKind, Instant>,
     listener: Option<spectrum::Listener>,
     /// And whether it was started on battery.
@@ -201,6 +203,7 @@ pub fn run() -> Result<()> {
             battery: on_battery(),
             widgets: vec![],
             painter: None,
+            day: Local::now().date_naive(),
             due: BTreeMap::new(),
             listener: None,
             vitals: None,
@@ -246,6 +249,31 @@ pub fn run() -> Result<()> {
         APP.with(|a| a.take().map(App::close));
     }
     Ok(())
+}
+
+/// What the goodnight hours (in minutes after midnight) ask for at a moment, given the last turning point that was
+/// acted on: the turning point to remember, and goodnight on or off if one has passed since.
+fn night_turn(
+    hours: Option<(u16, u16)>,
+    now: NaiveDateTime,
+    last: Option<i64>,
+) -> (Option<i64>, Option<bool>) {
+    let time = |m: u16| NaiveTime::from_num_seconds_from_midnight_opt(m as u32 * 60, 0);
+    let Some((from, to)) = hours.filter(|(from, to)| from != to).and_then(|(a, b)| Some((time(a)?, time(b)?))) else {
+        return (None, None);
+    };
+    let latest = |t: NaiveTime| {
+        let today = now.date().and_time(t);
+        (if today > now { today - chrono::Duration::days(1) } else { today }).and_utc().timestamp()
+    };
+    let (start, end) = (latest(from), latest(to));
+    let (turn, night) = (start.max(end), start > end);
+    let set_back = last.map_or(0, |l| l - now.and_utc().timestamp());
+    if last == Some(turn) || (1..=7200).contains(&set_back) {
+        return (last, None);
+    }
+    // Hours set in the daytime shouldn't end a goodnight that was turned on by hand.
+    (Some(turn), (night || last.is_some()).then_some(night))
 }
 
 fn on_battery() -> bool {
@@ -299,6 +327,10 @@ impl App {
         };
         let plays_on = old != self.config && mons == self.mons && wall(&old) == wall(&self.config);
         self.mons = mons;
+        if let Some(on) = self.night_turn() {
+            (self.goodnight, self.state.goodnight) = (on, on);
+            let _ = self.state.save();
+        }
         if plays_on {
             self.moving = None; // told again, the player reads the colours again
         } else {
@@ -338,6 +370,8 @@ impl App {
         }
         if self.goodnight {
             self.blacken();
+        } else {
+            self.unblacken();
         }
         self.listen_for_phone();
         self.build_widgets();
@@ -407,12 +441,13 @@ impl App {
     /// Looks at the PC's vitals only while someone could see them, and less often on battery.
     fn watch_vitals(&mut self) {
         let widget = self.widgets.iter().find(|w| w.kind == WidgetKind::Vitals);
-        match widget.filter(|_| !(self.locked || self.display_off || self.goodnight)) {
+        let rows = &self.config.vitals;
+        match widget.filter(|_| !(self.locked || self.display_off || self.goodnight || rows.is_empty())) {
             Some(w) if self.vitals.as_ref().is_none_or(|v| v.1 != self.battery) => {
                 let (post, every) = (self.post(), Duration::from_secs(if self.battery { 10 } else { 2 }));
                 let monitor = self.mons[w.monitor].clone();
-                self.vitals =
-                    Some((vitals::Watcher::start(monitor, every, move |v| post.news(News::Vitals(v))), self.battery));
+                let changed = move |v| post.news(News::Vitals(v));
+                self.vitals = Some((vitals::Watcher::start(rows.clone(), monitor, every, changed), self.battery));
             }
             None => self.vitals = None,
             _ => {}
@@ -495,6 +530,16 @@ impl App {
         self.refresh();
     }
 
+    /// Goodnight on or off if its hours ask for that now. A change by hand holds until the next turning point.
+    fn night_turn(&mut self) -> Option<bool> {
+        let (turn, on) = night_turn(self.config.goodnight_hours, Local::now().naive_local(), self.state.goodnight_turn);
+        if turn != self.state.goodnight_turn {
+            self.state.goodnight_turn = turn;
+            let _ = self.state.save();
+        }
+        on.filter(|&on| on != self.goodnight)
+    }
+
     fn blacken(&mut self) {
         self.unblacken();
         self.black = self.mons.iter().filter_map(|m| desktop::black_window(m).ok()).collect();
@@ -520,6 +565,7 @@ impl App {
         }
         // Drawing needs fonts and Direct2D, which cost memory: only load them if there are widgets.
         self.painter = if self.config.widgets.is_empty() { None } else { Painter::new(&self.config.style, self.data.accent).ok() };
+        self.data.note_height = self.painter.as_ref().map_or(0.0, |p| p.note_height(&self.config.note));
         for (kind, monitor, _) in self.places() {
             let made = unsafe {
                 CreateWindowExW(
@@ -618,7 +664,8 @@ impl App {
         // On battery everything is looked up a quarter as often.
         let slower = if self.battery { 4 } else { 1 };
         for (kind, minutes) in [(WidgetKind::Weather, 15), (WidgetKind::Calendar, 5), (WidgetKind::Claude, 10)] {
-            let shown = self.config.widgets.contains_key(&kind);
+            let shows = |kind| self.config.widgets.contains_key(&kind);
+            let shown = shows(kind) || kind == WidgetKind::Calendar && shows(WidgetKind::Month);
             if !shown || self.due.get(&kind).is_some_and(|&at| Instant::now() < at) {
                 continue;
             }
@@ -643,6 +690,7 @@ impl App {
 
     fn receive(&mut self, news: News) {
         let soon = Instant::now() + Duration::from_secs(50);
+        let places = self.places();
         let kind = match news {
             News::Weather(w) => {
                 if w.is_err() {
@@ -659,7 +707,10 @@ impl App {
                     self.due.insert(WidgetKind::Calendar, soon);
                 }
                 if c.is_ok() || !matches!(self.data.calendar, Some(Ok(_))) {
-                    self.data.calendar = Some(c);
+                    self.data.calendar = Some(c.map(|agenda| {
+                        self.data.busy = agenda.busy;
+                        agenda.events
+                    }));
                 }
                 WidgetKind::Calendar
             }
@@ -693,8 +744,8 @@ impl App {
                 WidgetKind::Vitals
             }
         };
-        self.paint(|k| k == kind);
-        if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude | WidgetKind::Phone) {
+        self.paint(|k| k == kind || kind == WidgetKind::Calendar && k == WidgetKind::Month);
+        if self.places() != places {
             self.place_widgets(); // their height follows what they show
         }
     }
@@ -706,6 +757,9 @@ impl App {
     }
 
     fn every_minute(&mut self) {
+        if let Some(on) = self.night_turn() {
+            return self.set_goodnight(on); // paints and refreshes everything
+        }
         // Events end and start while the list itself is unchanged.
         if let Some(Ok(events)) = &mut self.data.calendar {
             let (before, now) = (events.len(), Local::now());
@@ -715,7 +769,13 @@ impl App {
             }
         }
         use WidgetKind::*;
-        self.paint(|k| matches!(k, Clock | Date | Calendar | Claude | Phone));
+        let today = Local::now().date_naive();
+        let new_day = std::mem::replace(&mut self.day, today) != today;
+        self.paint(|k| match k {
+            Clock | Calendar | Claude | Phone | World => true,
+            Date | Month | Countdown => new_day,
+            _ => false,
+        });
         self.refresh();
     }
 
@@ -730,9 +790,7 @@ impl App {
                     background(move || media::send(command));
                 }
             }
-            WidgetKind::Weather if self.config.city.is_none() => open_settings(),
-            WidgetKind::Calendar if self.config.calendar.is_none() => open_settings(),
-            WidgetKind::Phone if self.config.phone.is_none() => open_settings(),
+            kind if widgets::unset(&self.config, kind) => open_settings(),
             _ => {}
         }
     }
@@ -771,7 +829,10 @@ impl App {
         if battery != self.battery {
             self.battery = battery;
         }
-        self.decide();
+        match self.night_turn() {
+            Some(on) => self.set_goodnight(on),
+            None => self.decide(),
+        }
         if !self.locked && !self.display_off {
             let accent = widgets::accent();
             if accent != self.data.accent && self.painter.is_some() {
@@ -950,5 +1011,35 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             _ => {}
         }
         DefWindowProcW(hwnd, msg, w, l)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn goodnight_keeps_its_hours_until_changed_by_hand() {
+        let at = |d, h, m| NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, m, 0).unwrap();
+        let hours = Some((23 * 60, 7 * 60));
+        let turn = |now, last| night_turn(hours, now, last);
+        let ts = |t: NaiveDateTime| Some(t.and_utc().timestamp());
+        // Started in the night, before and after midnight: on at once, then left alone.
+        assert_eq!(turn(at(18, 23, 0), None), (ts(at(18, 23, 0)), Some(true)));
+        assert_eq!(turn(at(19, 3, 0), None), (ts(at(18, 23, 0)), Some(true)));
+        assert_eq!(turn(at(19, 6, 59), ts(at(18, 23, 0))), (ts(at(18, 23, 0)), None));
+        // Morning, also when the PC was asleep or off since, even for days.
+        assert_eq!(turn(at(19, 7, 0), ts(at(18, 23, 0))), (ts(at(19, 7, 0)), Some(false)));
+        assert_eq!(turn(at(22, 12, 0), ts(at(18, 23, 0))), (ts(at(22, 7, 0)), Some(false)));
+        // Hours first set in the daytime change nothing yet.
+        assert_eq!(turn(at(19, 12, 0), None), (ts(at(19, 7, 0)), None));
+        // Clocks set back an hour just after a turning point: it isn't undone.
+        assert_eq!(turn(at(18, 22, 5), ts(at(18, 23, 0))), (ts(at(18, 23, 0)), None));
+        // Hours within one day, and none.
+        let noon = Some((12 * 60, 13 * 60));
+        assert_eq!(night_turn(noon, at(19, 12, 30), None), (ts(at(19, 12, 0)), Some(true)));
+        assert_eq!(night_turn(noon, at(19, 13, 0), ts(at(19, 12, 0))), (ts(at(19, 13, 0)), Some(false)));
+        assert_eq!(night_turn(None, at(19, 3, 0), ts(at(18, 23, 0))), (None, None));
+        assert_eq!(night_turn(Some((60, 60)), at(19, 3, 0), None), (None, None));
     }
 }

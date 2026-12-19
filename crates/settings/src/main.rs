@@ -346,9 +346,13 @@ impl Settings {
         let still = self.news.stills.iter().rfind(|p| p.to_string_lossy().ends_with(&end)).cloned();
         if let Some(path) = still.filter(|_| self.config.wallpaper == self.saved.wallpaper) {
             let px = self.mons[i].px;
-            let size = if px.w > px.h { [1120, (1120 * px.h / px.w.max(1)) as u32] } else { [480, 854] };
+            // Small ones of their own, since scaling a large one down that far makes it jagged.
+            let small = rect.width() * ui.pixels_per_point() < 480.0;
+            let wide = if px.w < px.h { 480 } else if small { 360 } else { 1120 };
+            let size = [wide, (wide as i64 * px.h as i64 / px.w.max(1) as i64) as u32];
             let key = path.to_string_lossy().into_owned();
-            if let Some(t) = self.pictures.get(ui.ctx(), &format!("still{i}"), &key, size, || Art::File(path)) {
+            let slot = if small { format!("still{i} small") } else { format!("still{i}") };
+            if let Some(t) = self.pictures.get(ui.ctx(), &slot, &key, size, || Art::File(path)) {
                 return ui::picture(ui.painter(), rect, radius, Some(&t), [[0; 3]; 3]);
             }
         }
@@ -539,6 +543,11 @@ impl eframe::App for Settings {
         }
     }
 
+    /// Otherwise the picture that holds every letter is as wide as the graphics card allows, and mostly empty.
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        input.max_texture_side = Some(2048);
+    }
+
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save();
     }
@@ -570,6 +579,38 @@ mod tests {
         let outside = Config { note: "from elsewhere".into(), ..Default::default() };
         s.take(outside.clone());
         assert!(s.config == outside && s.saved == outside, "and nothing is left to save");
+    }
+
+    /// Draws every page the way a narrow window would, which also finds any that can't be drawn.
+    #[test]
+    fn no_page_keeps_the_window_awake() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(ui::fonts());
+        ctx.all_styles_mut(|s| ui::style(s, ui::GREEN));
+        let mut s = Settings::new(&ctx, Config::default(), [86, 204, 164]);
+        if s.mons.is_empty() {
+            return;
+        }
+        for (tab, _, name) in Tab::ALL {
+            s.tab = tab;
+            let mut time = 0.0;
+            let mut next = Duration::ZERO;
+            // Long enough for animations to end and pictures to be made.
+            for _ in 0..300 {
+                time += 0.1;
+                s.pictures.tidy(&ctx);
+                let size = Rect::from_min_size(egui::Pos2::ZERO, vec2(560.0, 560.0));
+                let input = egui::RawInput { screen_rect: Some(size), time: Some(time), focused: false, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| s.page(ui));
+                out.textures_delta.clear();
+                next = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+                if !s.pictures.busy() && next > Duration::from_secs(1) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(next > Duration::from_secs(1), "{name} draws again after {next:?}");
+        }
     }
 
     #[test]

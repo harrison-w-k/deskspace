@@ -61,6 +61,7 @@ impl Settings {
             ui::card(ui, "Size", "", |ui| {
                 ui::row(ui, "Width", "Of the screen", |ui| ui::percent(ui, &mut s.width, 15.0..=100.0));
                 ui::row(ui, "Height", "", |ui| ui::slide32(ui, &mut s.height, 60.0..=300.0, 5.0, ""));
+                ui.add_space(4.0);
                 ui.add_enabled_ui(*s != Sound::default(), |ui| {
                     if ui::button(ui, "\u{E7A7}", "Back to how it came").clicked() {
                         *s = Sound::default();

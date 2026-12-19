@@ -47,8 +47,8 @@ pub struct Pictures {
     slots: HashMap<String, Slot>,
 }
 
-/// More than fit on a large screen at once.
-const KEPT: usize = 90;
+/// About two windows full. Those in view are kept in any case.
+const KEPT: usize = 48;
 
 impl Pictures {
     pub fn new(ctx: &egui::Context) -> Self {
@@ -178,18 +178,19 @@ fn file(wic: &IWICImagingFactory, path: &Path, [w, h]: [u32; 2]) -> Result<IWICB
 /// Scaled and cut to fill the size asked for.
 fn cover(wic: &IWICImagingFactory, from: &IWICBitmapSource, [w, h]: [u32; 2]) -> Result<ColorImage> {
     unsafe {
-        let colors = wic.CreateFormatConverter()?;
-        let (kind, none) = (WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom);
-        colors.Initialize(from, &GUID_WICPixelFormat32bppRGBA, kind, None, 0.0, none)?;
         let (mut fw, mut fh) = (0, 0);
-        colors.GetSize(&mut fw, &mut fh)?;
+        from.GetSize(&mut fw, &mut fh)?;
         let k = (w as f64 / fw.max(1) as f64).max(h as f64 / fh.max(1) as f64);
         let (sw, sh) = (((fw as f64 * k).ceil() as u32).max(w), ((fh as f64 * k).ceil() as u32).max(h));
         let scaled = wic.CreateBitmapScaler()?;
-        scaled.Initialize(&colors, sw, sh, WICBitmapInterpolationModeFant)?;
+        scaled.Initialize(from, sw, sh, WICBitmapInterpolationModeFant)?;
+        // Last, because the scaler hands out blue before red whatever it is given.
+        let colors = wic.CreateFormatConverter()?;
+        let (kind, none) = (WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom);
+        colors.Initialize(&scaled, &GUID_WICPixelFormat32bppRGBA, kind, None, 0.0, none)?;
         let part = WICRect { X: ((sw - w) / 2) as i32, Y: ((sh - h) / 2) as i32, Width: w as i32, Height: h as i32 };
         let mut pixels = vec![0; (w * h * 4) as usize];
-        scaled.CopyPixels(&part, w * 4, &mut pixels)?;
+        colors.CopyPixels(&part, w * 4, &mut pixels)?;
         pixels.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         Ok(ColorImage::from_rgba_premultiplied([w as usize, h as usize], &pixels))
     }

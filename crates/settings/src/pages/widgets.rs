@@ -41,7 +41,7 @@ fn icon(kind: WidgetKind) -> &'static str {
         WidgetKind::Vitals => "\u{E950}",
         WidgetKind::Phone => "\u{E8EA}",
         WidgetKind::Calendar => "\u{E787}",
-        WidgetKind::Month => "\u{E8BF}",
+        WidgetKind::Month => "\u{E8C0}",
         WidgetKind::Note => "\u{E70B}",
         WidgetKind::Countdown => "\u{E916}",
         WidgetKind::World => "\u{E774}",
@@ -74,7 +74,9 @@ impl Settings {
     /// The picked screen with its widgets, to drag them where they belong.
     fn arrange(&mut self, ui: &mut Ui) {
         let m = self.mons[self.picked].clone();
-        let most = vec2(ui.available_width(), 400.0);
+        // Low enough that the list below shows there is more.
+        let high = (ui.ctx().content_rect().height() * 0.46).clamp(240.0, 560.0);
+        let most = vec2(ui.available_width(), high);
         let k = (most.x / m.px.w as f32).min(most.y / m.px.h as f32);
         let size = vec2(m.px.w as f32, m.px.h as f32) * k;
         let (whole, _) = ui.allocate_exact_size(vec2(most.x, size.y), Sense::hover());
@@ -176,7 +178,7 @@ impl Settings {
             }
         });
         if open {
-            Frame::new().inner_margin(Margin { left: 36, right: 0, top: 0, bottom: 12 }).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 36, right: 0, top: 4, bottom: 14 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.add_enabled_ui(on, |ui| self.options(ui, kind));
             });
@@ -268,6 +270,8 @@ impl Settings {
                 }
             });
             let years = DragValue::new(&mut y).range(now[0]..=now[0] + 100).speed(0.05).custom_formatter(|y, _| format!("{y:.0}"));
+            // Or a day in a year gone by would move to this year just by looking at it.
+            let years = years.clamp_existing_to_range(false);
             ui.name_inputs("Year", |ui| ui.add_sized(vec2(64.0, 32.0), years));
         });
         if typed || [y, m, d] != before {
@@ -428,7 +432,7 @@ mod tests {
         // 600 points wide, so one point is 1/600 of the screen.
         let frame = |s: &mut Settings, events| {
             let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))),
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 800.0))),
                 events,
                 ..Default::default()
             };

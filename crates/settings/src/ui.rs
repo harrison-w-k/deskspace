@@ -56,8 +56,8 @@ pub fn fonts() -> FontDefinitions {
     };
     let (text, heavy) = (FontFamily::Proportional, FontFamily::Name("strong".into()));
     if let Some(bytes) = read(&["SegUIVar.ttf"]) {
-        // One file with every weight.
-        let data = FontData::from_owned(bytes);
+        // One file with every weight, kept in memory once for both.
+        let data = FontData::from_static(bytes.leak());
         for (family, weight) in [(text, 400.0), (heavy, 600.0)] {
             let mut data = data.clone();
             data.tweak.coords = VariationCoords::new([("wght", weight), ("opsz", 10.5)]);
@@ -98,7 +98,7 @@ pub fn style(s: &mut egui::Style, accent: Color32) {
     v.window_stroke = Stroke::new(1.0, Color32::from_rgb(54, 60, 76));
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(10);
-    v.extreme_bg_color = Color32::from_rgb(15, 17, 22);
+    v.extreme_bg_color = Color32::from_rgb(10, 11, 15);
     v.selection.bg_fill = accent.lerp_to_gamma(CARD, 0.6);
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.hyperlink_color = accent;
@@ -161,33 +161,46 @@ pub fn card<R>(ui: &mut Ui, title: &str, help: &str, add: impl FnOnce(&mut Ui) -
     inner.inner
 }
 
-/// What a setting is called on the left, and its control against the right edge.
+/// What a setting is called on the left, and its control against the right edge, or below where there is no room.
 pub fn row<R>(ui: &mut Ui, name: &str, help: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.push_id(name, |ui| {
         // As wide as the controls were last time; egui has to draw them to know.
         let id = ui.scope_id().with("width");
         let known = ui.data(|d| d.get_temp::<f32>(id));
         let all = ui.available_width();
+        // At first the controls get nearly everything, to see how much they want.
+        let left = known.map_or(100.0, |k| all - k - 16.0);
+        let below = left < 100.0;
+        let left = if below { all } else { left };
+        let text = |ui: &mut Ui| {
+            ui.set_width(left);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let label = ui.label(name);
+            if !help.is_empty() {
+                quiet(ui, help);
+            }
+            label.id
+        };
         let mut wide = 0.0;
-        let inner = ui.horizontal(|ui| {
-            let left = (all - known.unwrap_or(all / 2.0) - 16.0).max(80.0);
-            let label = ui
-                .allocate_ui_with_layout(vec2(left, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(left);
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    let label = ui.label(name);
-                    if !help.is_empty() {
-                        quiet(ui, help);
-                    }
-                    label.id
-                })
-                .inner;
-            ui.add_space(8.0);
+        let controls = |ui: &mut Ui, label| {
             let from = ui.cursor().min.x;
             let inner = ui.label_inputs_by(label, add);
             wide = ui.min_rect().right() - from;
             inner
-        });
+        };
+        let inner = if below {
+            let label = ui.vertical(text).inner;
+            ui.horizontal(|ui| controls(ui, label))
+        } else {
+            ui.horizontal(|ui| {
+                // The whole height at once, or the row wouldn't put the text in its middle.
+                let high = |text: &str, size| ui.painter().layout(text.into(), FontId::proportional(size), TEXT, left).size().y;
+                let high = high(name, 14.0) + if help.is_empty() { 0.0 } else { 1.0 + high(help, 13.0) };
+                let label = ui.allocate_ui_with_layout(vec2(left, high), Layout::top_down(Align::Min), text).inner;
+                ui.add_space(8.0);
+                controls(ui, label)
+            })
+        };
         if known.is_none_or(|k| (k - wide).abs() > 0.5) {
             ui.data_mut(|d| d.insert_temp(id, wide));
             ui.ctx().request_discard("a control's width");
@@ -348,7 +361,7 @@ pub fn button(ui: &mut Ui, icon: &str, text: &str) -> Response {
 pub fn main_button(ui: &mut Ui, text: &str) -> Response {
     let dark = Color32::from_rgb(12, 16, 22);
     let text = RichText::new(text).font(strong(14.0)).color(dark);
-    ui.add(egui::Button::new(text).fill(accent(ui)).min_size(vec2(0.0, 32.0)))
+    ui.add(egui::Button::new(text).fill(accent(ui)).min_size(vec2(0.0, 32.0)).wrap_mode(egui::TextWrapMode::Extend))
 }
 
 pub fn icon_button(ui: &mut Ui, icon: &str, name: &str) -> Response {

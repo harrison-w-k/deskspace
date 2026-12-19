@@ -93,7 +93,7 @@ impl Settings {
         let inner = ui.new_child(egui::UiBuilder::new());
         let r = ui::tile(ui, size, name, chosen, |_, rect| {
             self.backdrop(&inner, rect, 9);
-            let (w, h) = (214.0, 84.0);
+            let (w, h) = (244.0, 92.0);
             let k = ((rect.width() - 20.0) / w).min((rect.height() - 20.0) / h);
             let mut sample = self.sample(&style, k, vec![(WidgetKind::Clock, [0.0, 0.0, w, h])]);
             (sample.face, sample.seconds) = (deskspace_core::config::Face::Digital, false);

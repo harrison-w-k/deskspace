@@ -35,7 +35,7 @@ impl Settings {
     pub fn themes(&mut self, ui: &mut Ui) {
         ui::header(ui, "Themes", "A whole look at once: wallpaper, text style, clock and sound line.");
         ui::card(ui, "Yours", "", |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let field = ui.add(ui::field(&mut self.theme_name, "Name", 240.0));
                 let name = self.theme_name.trim().to_string();
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));

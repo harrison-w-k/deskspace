@@ -24,10 +24,12 @@ impl Settings {
         ui::card(ui, "", "", |ui| {
             ui.horizontal(|ui| {
                 let large = ui.available_width() > 640.0;
-                let (rect, _) = ui.allocate_exact_size(if large { vec2(272.0, 170.0) } else { vec2(192.0, 120.0) }, Sense::hover());
-                let (texture, colors) = self.showing(ui.ctx());
-                ui::picture(ui.painter(), rect, 9, texture.as_ref(), colors);
-                ui.add_space(12.0);
+                if ui.available_width() > 400.0 {
+                    let (rect, _) = ui.allocate_exact_size(if large { vec2(272.0, 170.0) } else { vec2(192.0, 120.0) }, Sense::hover());
+                    let (texture, colors) = self.showing(ui.ctx());
+                    ui::picture(ui.painter(), rect, 9, texture.as_ref(), colors);
+                    ui.add_space(12.0);
+                }
                 ui.vertical(|ui| {
                     ui.add_space(if large { 14.0 } else { 0.0 });
                     let turns = &self.config.rotation;
@@ -87,7 +89,7 @@ impl Settings {
         ui.horizontal(|ui| {
             let wide = (ui.available_width() * 0.5).clamp(220.0, 340.0);
             let icon = RichText::new("\u{E721}").font(ui::icons(13.0)).color(ui::QUIET);
-            ui.add(ui::field(&mut self.search, "Search wallpapers", wide).prefix(icon));
+            ui.add(ui::field(&mut self.search, "Search wallpapers", wide).prefix(icon).background_color(ui::CARD));
             if self.config.rotation.on {
                 ui.add_space(6.0);
                 ui::quiet(ui, "Click wallpapers to add them to the turns or take them out.");
@@ -220,6 +222,7 @@ impl Settings {
                     }
                 });
             }
+            ui.add_space(4.0);
             ui.add_enabled_ui(look != EffectLook::default(), |ui| {
                 if ui::button(ui, "\u{E7A7}", "Back to how it came").clicked() {
                     look = EffectLook::default();

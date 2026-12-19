@@ -88,14 +88,24 @@ impl Default for Config {
     }
 }
 
+/// Where a widget was dragged to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    /// The monitor the settings window had it on at the time. Choosing another one there resets the place.
+    pub assigned: Option<String>,
+    pub monitor: String,
+    /// Top left corner, as a fraction of the monitor.
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Written only by the background app.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
-    /// Where each widget was dragged to, as a fraction of its monitor.
-    pub positions: BTreeMap<WidgetKind, (f64, f64)>,
-    /// Windows' own wallpaper per monitor path, from before DeskSpace changed it.
-    pub original_wallpaper: BTreeMap<String, String>,
+    pub positions: BTreeMap<WidgetKind, Position>,
+    /// What the current stills were drawn from, so a restart doesn't draw them again.
+    pub still_of: String,
 }
 
 pub fn dir() -> PathBuf {

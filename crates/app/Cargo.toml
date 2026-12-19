@@ -11,6 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Repeating calendar events: time zones and RRULE corner cases are not worth hand-writing.
 rrule = "0.14"
 chrono-tz = { version = "0.10", default-features = false }
+windows-numerics = "0.101"
 
 [dependencies.windows]
 workspace = true

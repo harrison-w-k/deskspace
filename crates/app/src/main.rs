@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod app;
 mod calendar;
 mod claude;
 mod cursor;
@@ -10,6 +11,7 @@ mod player;
 mod still;
 mod video;
 mod weather;
+mod widgets;
 
 fn main() {
     use windows::Win32::{System::Com::*, UI::HiDpi::*};
@@ -20,7 +22,7 @@ fn main() {
     let r = match std::env::args().nth(1).as_deref() {
         Some("--player") => player::run(),
         Some("--still") => still::run(),
-        _ => Ok(()),
+        _ => app::run(),
     };
     if let Err(e) = r {
         eprintln!("{e}");

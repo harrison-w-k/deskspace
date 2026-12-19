@@ -94,16 +94,17 @@ pub fn cross(zones: &[Zone], from: (i32, i32), to: (i32, i32)) -> Option<(i32, i
             Side::Top => m.y - z.mm.bottom(),
             Side::Bottom => z.mm.y - m.bottom(),
         };
+        // How far past the end of a monitor the cursor leaves; 0 when that monitor is straight across.
+        let aside = |z: &Zone| {
+            let (start, end) = if horizontal { (z.mm.y, z.mm.bottom()) } else { (z.mm.x, z.mm.right()) };
+            (start - along).max(along - end).max(0.0)
+        };
         let next = zones
             .iter()
             .filter(|z| z.px != p)
-            .filter(|z| {
-                let (start, len, depth) =
-                    if horizontal { (z.mm.y, z.mm.h, z.mm.w) } else { (z.mm.x, z.mm.w, z.mm.h) };
-                // A slight overlap from imprecise placement still counts as "next to".
-                along >= start && along < start + len && gap(z) > -depth / 2.0
-            })
-            .min_by(|a, b| gap(a).total_cmp(&gap(b)));
+            // A slight overlap from imprecise placement still counts as "next to".
+            .filter(|z| gap(z) > -(if horizontal { z.mm.w } else { z.mm.h }) / 2.0)
+            .min_by(|a, b| aside(a).total_cmp(&aside(b)).then(gap(a).total_cmp(&gap(b))));
         if let Some(z) = next {
             let q = z.px;
             let y = q.y + ((along - z.mm.y) * q.h as f64 / z.mm.h) as i32;
@@ -116,7 +117,7 @@ pub fn cross(zones: &[Zone], from: (i32, i32), to: (i32, i32)) -> Option<(i32, i
             });
         }
     }
-    // Nothing is physically there: slide along the edge.
+    // No monitor lies that way: slide along the edge.
     Some((to.0.clamp(p.x, p.right() - 1), to.1.clamp(p.y, p.bottom() - 1)))
 }
 
@@ -250,9 +251,30 @@ mod tests {
     fn stops_where_nothing_is_there() {
         let d = desk();
         assert_eq!(cross(&d, (2555, 800), (2600, 810)), Some((2559, 810)));
-        // The 40 mm band between HP and laptop, seen from the ZOWIE.
-        let y = -320 + ((404.67 - 20.0) * 1920.0 / 531.0) as i32;
-        assert_eq!(cross(&d, (-1, y), (20, y)), Some((-1, y)));
+        assert_eq!(cross(&d, (-1080, 800), (-1100, 800)), Some((-1080, 800)));
+        assert_eq!(cross(&d, (1000, -1080), (1000, -1100)), Some((1000, -1080)));
+        assert_eq!(cross(&d, (1000, 1599), (1000, 1620)), Some((1000, 1599)));
+    }
+
+    #[test]
+    fn jumps_even_when_nothing_is_straight_across() {
+        let d = desk();
+        let zowie = |mm: f64| -320 + ((mm + 404.67) * 1920.0 / 531.0) as i32;
+        let right = |mm| cross(&d, (-1, zowie(mm)), (20, zowie(mm)));
+        // Above the HP, then the two halves of the 40 mm band between HP and laptop.
+        assert_eq!(right(-380.0), Some((307, -1080)));
+        assert_eq!(right(-30.0), Some((307, -1)));
+        assert_eq!(right(-10.0), Some((0, 0)));
+        // Every height of the ZOWIE's right edge leads somewhere, and so does all of the laptop's left edge.
+        for y in -320..1600 {
+            assert!(cross(&d, (-1, y), (20, y)).unwrap().0 >= 0, "{y}");
+        }
+        for y in 0..1600 {
+            assert_eq!(cross(&d, (0, y), (-20, y)).unwrap().0, -1, "{y}");
+        }
+        // The HP sticks out past the laptop on both sides.
+        assert_eq!(cross(&d, (310, -1), (310, 20)), Some((0, 0)));
+        assert_eq!(cross(&d, (2220, -1), (2220, 20)), Some((2559, 0)));
     }
 
     #[test]

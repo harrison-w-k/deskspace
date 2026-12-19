@@ -79,23 +79,36 @@ impl Wave<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    Stroke,
+    /// What is around a stroke that glows. It is soft, so it is drawn small and then enlarged.
+    Glow,
+    /// The stroke in the middle of that.
+    Core,
+}
+
+/// How many times smaller the glow is drawn.
+const SMALLER: usize = 4;
+
 /// What to leave at each distance from the middle of a stroke, in eighths of a pixel.
 struct Pen(Vec<Pixel>);
 
 impl Pen {
-    fn new(look: &Look, thick: f32, alpha: f32, glow: bool) -> Self {
+    fn new(look: &Look, thick: f32, alpha: f32, part: Part) -> Self {
         let k = look.scale;
         let half = (thick * k / 2.0).max(0.5);
-        let reach = half + if glow { 16.0 } else { 3.5 } * k;
+        let glow = part == Part::Glow;
+        let reach = half + [3.5 * k, 16.0 * k, 0.5][part as usize];
         let color = [0, 8, 16].map(|s| (look.color >> s & 255) as f32);
         Self(
             (0..(reach * 8.0) as usize)
                 .map(|i| {
                     let d = (i as f32 + 0.5) / 8.0;
-                    let core = if look.hard { (d <= half) as u8 as f32 } else { (half + 0.5 - d).clamp(0.0, 1.0) } * alpha;
+                    let core = if glow { 0.0 } else if look.hard { (d <= half) as u8 as f32 } else { (half + 0.5 - d).clamp(0.0, 1.0) } * alpha;
                     let fade = |long: f32| (1.0 - (d - half).max(0.0) / (long * k)).clamp(0.0, 1.0);
                     let halo = if glow { fade(16.0).powi(3) * 0.5 * alpha } else { 0.0 };
-                    let dark = fade(3.5).powi(2) * 0.7 * look.shadow * alpha;
+                    let dark = if part == Part::Core { 0.0 } else { fade(3.5).powi(2) * 0.7 * look.shadow * alpha };
                     let lit = core + halo * (1.0 - core);
                     let all = lit + dark * (1.0 - lit);
                     let [b, g, r] = color.map(|c| (c * lit) as u8);
@@ -168,6 +181,39 @@ impl Half<'_> {
 
 /// Draws into a `w` by `h` bitmap that is see-through.
 pub fn draw(bits: &mut [Pixel], (w, h): (usize, usize), sound: &Sound, look: &Look, bars: &Bars, seconds: f64) {
+    if !sound.glow {
+        return figure(bits, (w, h), sound, look, bars, seconds, Part::Stroke);
+    }
+    figure(bits, (w, h), sound, look, bars, seconds, Part::Core);
+    let (sw, sh) = (w.div_ceil(SMALLER).max(2), h.div_ceil(SMALLER).max(2));
+    let (dx, dy) = (sw as f32 / w as f32, sh as f32 / h as f32);
+    let mut small = vec![[0; 4]; sw * sh];
+    figure(&mut small, (sw, sh), sound, &Look { scale: look.scale * dx, ..*look }, bars, seconds, Part::Glow);
+    // The pixel before a place, and how far it is to the next one.
+    let between = |i: usize, d: f32, n: usize| {
+        let at = ((i as f32 + 0.5) * d - 0.5).clamp(0.0, (n - 1) as f32 - 0.001);
+        (at as usize, at.fract())
+    };
+    let columns: Vec<_> = (0..w.div_ceil(2)).map(|x| between(x, dx, sw)).collect();
+    let mut line = vec![[0.0f32; 4]; sw];
+    for (y, row) in bits.chunks_exact_mut(w).enumerate() {
+        let (above, part) = between(y, dy, sh);
+        for (x, to) in line.iter_mut().enumerate() {
+            let (a, b) = (small[above * sw + x], small[(above + 1) * sw + x]);
+            *to = std::array::from_fn(|c| a[c] as f32 + (b[c] as f32 - a[c] as f32) * part);
+        }
+        for (x, &(left, part)) in columns.iter().enumerate() {
+            let (a, b) = (line[left], line[left + 1]);
+            if a[3] + b[3] > 0.0 {
+                let under = 1.0 - row[x][3] as f32 / 255.0;
+                let to: Pixel = std::array::from_fn(|c| row[x][c] + ((a[c] + (b[c] - a[c]) * part) * under) as u8);
+                (row[x], row[w - 1 - x]) = (to, to);
+            }
+        }
+    }
+}
+
+fn figure(bits: &mut [Pixel], (w, h): (usize, usize), sound: &Sound, look: &Look, bars: &Bars, seconds: f64, part: Part) {
     let k = look.scale;
     let wave = Wave { bars, jitter: sound.jitter, seconds };
     let (centre, middle) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -177,7 +223,7 @@ pub fn draw(bits: &mut [Pixel], (w, h): (usize, usize), sound: &Sound, look: &Lo
     let room = (middle - (thick / 2.0 + 3.0) * k).max(1.0);
     // Dimmer while nothing plays.
     let alpha = 0.5 + 0.46 * (bars.iter().fold(0.0f32, |a, &b| a.max(b)) * 3.0).min(1.0);
-    let pen = |alpha| Pen::new(look, thick, alpha, sound.glow);
+    let pen = |alpha| Pen::new(look, thick, alpha, part);
     let mut half = Half { bits, row: w, w: w.div_ceil(2), h };
 
     // From the mirror image of the first point, so nothing is missing at the centre.
@@ -200,7 +246,9 @@ pub fn draw(bits: &mut [Pixel], (w, h): (usize, usize), sound: &Sound, look: &Lo
         }
         Shape::Wave => {
             let edge = path(4.0, &|far, x| wave.tall(far, x));
-            half.fill(&edge, look.color);
+            if part != Part::Glow {
+                half.fill(&edge, look.color);
+            }
             let pen = pen(alpha);
             half.path(&edge, &pen);
             let below: Vec<_> = edge.iter().map(|&(x, y)| (x, 2.0 * middle - y)).collect();
@@ -219,7 +267,7 @@ pub fn draw(bits: &mut [Pixel], (w, h): (usize, usize), sound: &Sound, look: &Lo
             let rows = (room / k / step) as i32;
             // Fainter further out, as on an old level meter.
             let pens: Vec<_> = (0..=rows)
-                .map(|r| Pen::new(look, round, alpha * (1.0 - 0.6 * r as f32 / rows.max(1) as f32), sound.glow))
+                .map(|r| Pen::new(look, round, alpha * (1.0 - 0.6 * r as f32 / rows.max(1) as f32), part))
                 .collect();
             for i in 0..(wide / step) as i32 {
                 let far = (i as f32 + 0.5) * step;
@@ -255,7 +303,7 @@ mod tests {
         let (w, h) = (600, 100);
         for shape in [Shape::Line, Shape::Ribbons, Shape::Bars, Shape::Dots, Shape::Wave] {
             for (jitter, hard) in [(0.0, false), (0.6, false), (1.0, true)] {
-                let sound = Sound { shape, jitter, ..Default::default() };
+                let sound = Sound { shape, jitter, glow: hard, ..Default::default() };
                 let look = Look { color: 0x60CDFF, scale: 1.0, shadow: 0.5, hard };
                 let drawn = |bars, seconds| {
                     let mut bits = vec![[0u8; 4]; w * h];
@@ -264,7 +312,7 @@ mod tests {
                 };
                 // The furthest row from the middle that has something in it.
                 let reach = |bits: &[Pixel]| {
-                    let far = |(i, p): (usize, &Pixel)| if p[3] > 60 { (i / w).abs_diff(h / 2) } else { 0 };
+                    let far = |(i, p): (usize, &Pixel)| if p[3] > 140 { (i / w).abs_diff(h / 2) } else { 0 };
                     bits.iter().enumerate().map(far).max().unwrap()
                 };
                 let now = drawn(&loud, 1.5);

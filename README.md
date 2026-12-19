@@ -19,6 +19,12 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
   *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
   text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.
+- **Built-in effects**: Aurora, Starfield, Rain, Room, Waves, Nebula, Fireflies, Snow, Lava, Sunset grid, Blocks and
+  Silk, each with its own speed, amount and, if you like, three colors.
+- **Take turns**: a new wallpaper every so many minutes from a list you make, in order or shuffled. "Next wallpaper"
+  in the tray menu skips ahead.
+- **Themes**: a whole look at once (wallpaper, text style, clock and sound line). Save your own or start from a
+  ready-made one. They leave your widgets where they are.
 - **Depth follows** the mouse or your head, so the screens look like windows. The Room effect is a real 3D space;
   scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
   `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
@@ -33,13 +39,18 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
-- **Audio visualizer** is one line along the middle of the screen that moves with whatever the PC is playing,
+- **More widgets**: clock (digital, stacked, hands or in words, with seconds if you like), date, weather with a
+  forecast, now playing, Google Calendar, month, note with check boxes, countdown and world clocks.
+- **Audio visualizer** is a line, ribbons, bars, dots or a wave that moves with whatever the PC is playing,
   bass in the middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
-- **System vitals** shows processor, graphics and memory use, with temperatures where the PC reports them. It
-  needs no admin rights, and leaves a sleeping graphics chip asleep.
-- **Text styles**: nine ready-made ones, from blocky pixels to handwriting, or any installed font with your own
-  weight and color. The visualizer and the bars take your Windows accent color, lightened if it is too dark to
-  see.
+- **System vitals** shows processor, graphics, memory, disk, network and battery, whichever you choose, with
+  temperatures where the PC reports them. It needs no admin rights, and leaves a sleeping graphics chip asleep.
+- **Text styles**: ready-made ones, from blocky pixels to handwriting, or any installed font with your own weight
+  and color, with or without a card behind it. The visualizer and the bars take your Windows accent color, the
+  wallpaper's own color or one you pick, lightened if it is too dark to see.
+- **Goodnight by itself**: set its hours under General. A change by hand holds until the next of those times.
+
+In the settings window, changes apply as soon as you let go. Ctrl and + or - makes everything larger or smaller.
 
 Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wallpaper from before DeskSpace.
 

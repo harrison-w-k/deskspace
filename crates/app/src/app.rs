@@ -3,7 +3,9 @@
 use crate::{
     calendar, claude,
     cursor::Cursor,
-    desktop, media, phone, spectrum, still, vitals, weather,
+    desktop,
+    gpu::effect_look,
+    media, phone, spectrum, still, vitals, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
@@ -16,6 +18,7 @@ use deskspace_core::{
 use std::{
     cell::RefCell,
     collections::BTreeMap,
+    hash::{BuildHasher, Hasher, RandomState},
     io::Write,
     os::windows::process::CommandExt,
     path::PathBuf,
@@ -65,6 +68,7 @@ const MENU_GOODNIGHT: usize = 2;
 const MENU_PAUSE: usize = 3;
 const MENU_CURSOR: usize = 4;
 const MENU_QUIT: usize = 5;
+const MENU_NEXT: usize = 6;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WIDGET_CLASS: PCWSTR = w!("DeskSpaceWidget");
@@ -319,16 +323,33 @@ impl App {
     }
 
     fn animated(&self) -> bool {
+        let follows = self.config.follow != Follow::Nothing;
         match self.config.wallpaper {
             Wallpaper::Windows => false,
-            Wallpaper::Image { .. } => self.config.follow != Follow::Nothing,
-            Wallpaper::Video { .. } | Wallpaper::Effect { .. } | Wallpaper::Scene { .. } => true,
+            Wallpaper::Image { .. } => follows,
+            Wallpaper::Effect { .. } => follows || effect_look(&self.config).speed > 0.0,
+            Wallpaper::Video { .. } | Wallpaper::Scene { .. } => true,
         }
     }
 
     /// Starts over from the saved settings and the monitors connected now.
     fn rebuild(&mut self) {
         let old = std::mem::replace(&mut self.config, Config::load());
+        let turns = &self.config.rotation;
+        if turns.on && !turns.wallpapers.is_empty() {
+            let now = self.config.showing(&self.state).clone();
+            if self.state.turn.as_ref() != Some(&now) || !usable(&now) {
+                let first = if usable(&now) { Some(now) } else { next_wallpaper(&turns.wallpapers, &now, None, usable) };
+                (self.state.turn, self.state.turned) = (first, Local::now().timestamp());
+                let _ = self.state.save();
+            } else if !old.rotation.on {
+                // Just turned on: what was shown last time gets its full time again.
+                self.state.turned = Local::now().timestamp();
+                let _ = self.state.save();
+            }
+        }
+        // From here on it is simply the one whose turn it is.
+        self.config.wallpaper = self.config.showing(&self.state).clone();
         let mons = placed_monitors(&self.config);
         // Moving a widget or changing colours needn't interrupt a playing wallpaper.
         let wall = |c: &Config| {
@@ -341,34 +362,14 @@ impl App {
             let _ = self.state.save();
         }
         if plays_on {
-            self.moving = None; // told again, the player reads the colours again
+            self.moving = None; // told again, the player reads the settings again
         } else {
             self.player_crashes = 0;
             self.stop_player();
         }
         self.set_cursor();
 
-        // Draw new stills only if something they show has changed.
-        let file = match &self.config.wallpaper {
-            Wallpaper::Image { path } | Wallpaper::Video { path } | Wallpaper::Scene { path } => {
-                path.metadata().and_then(|m| m.modified()).ok()
-            }
-            _ => None,
-        };
-        let screens: Vec<_> = self.mons.iter().map(|m| (&m.path, m.px, m.mm, m.angle, self.config.colors.get(&m.key))).collect();
-        let follows = self.config.follow != Follow::Nothing;
-        let still_of =
-            format!("{:?} {:?} {follows} {file:?} {screens:?}", self.config.wallpaper, self.config.framing);
-        let untouched = self.state.still_of.is_empty() && self.config.wallpaper == Wallpaper::Windows;
-        if still_of != self.state.still_of && !untouched {
-            if let Some(mut old) = self.still.take() {
-                let _ = old.kill();
-                let _ = old.wait();
-            }
-            self.still = helper("--still").spawn().ok();
-            self.state.still_of = still_of;
-            let _ = self.state.save();
-        }
+        self.draw_still();
         if !plays_on {
             unsafe {
                 if let Some(old) = self.anchor.take() {
@@ -385,6 +386,63 @@ impl App {
         self.listen_for_phone();
         self.build_widgets();
         self.decide();
+    }
+
+    /// Draws new stills, if something they show has changed.
+    fn draw_still(&mut self) {
+        let file = match &self.config.wallpaper {
+            Wallpaper::Image { path } | Wallpaper::Video { path } | Wallpaper::Scene { path } => {
+                path.metadata().and_then(|m| m.modified()).ok()
+            }
+            _ => None,
+        };
+        let screens: Vec<_> = self.mons.iter().map(|m| (&m.path, m.px, m.mm, m.angle, self.config.colors.get(&m.key))).collect();
+        let follows = self.config.follow != Follow::Nothing;
+        let mut still_of =
+            format!("{:?} {:?} {follows} {file:?} {screens:?}", self.config.wallpaper, self.config.framing);
+        if let Wallpaper::Effect { .. } = self.config.wallpaper {
+            let look = effect_look(&self.config);
+            still_of += &format!(" {} {:?} {}", look.amount, look.colors, env!("EFFECTS_VERSION"));
+        }
+        let untouched = self.state.still_of.is_empty() && self.config.wallpaper == Wallpaper::Windows;
+        if still_of != self.state.still_of && !untouched {
+            if let Some(mut old) = self.still.take() {
+                let _ = old.kill();
+                let _ = old.wait();
+            }
+            self.still = helper("--still").spawn().ok();
+            self.state.still_of = still_of;
+            let _ = self.state.save();
+        }
+    }
+
+    /// Shows the wallpaper whose turn is next. Widgets stay as they are.
+    fn next_turn(&mut self) {
+        let turns = &self.config.rotation;
+        if !turns.on {
+            return;
+        }
+        self.state.turned = Local::now().timestamp(); // even if there is no other one, so files aren't looked for each minute
+        let random = turns.shuffle.then(|| RandomState::new().build_hasher().finish());
+        if let Some(next) = next_wallpaper(&turns.wallpapers, &self.config.wallpaper, random, usable) {
+            self.state.turn = Some(next.clone());
+            self.config.wallpaper = next;
+            let _ = self.state.save(); // before the still is drawn, by a program that reads it
+            self.player_crashes = 0;
+            self.stop_player();
+            self.draw_still();
+            self.decide();
+        }
+    }
+
+    /// Whether the wallpaper has been up long enough and somebody could see the change.
+    fn turn_is_over(&self) -> bool {
+        let turns = &self.config.rotation;
+        let hidden = self.goodnight || self.locked || self.display_off || self.paused;
+        turns.on
+            && !hidden
+            && due(self.state.turned, Local::now().timestamp(), turns.minutes)
+            && !desktop::covered(&self.mons).iter().all(|c| *c)
     }
 
     fn set_cursor(&mut self) {
@@ -831,6 +889,9 @@ impl App {
         if let Some(on) = self.night_turn() {
             return self.set_goodnight(on); // paints and refreshes everything
         }
+        if self.turn_is_over() {
+            self.next_turn();
+        }
         // Events end and start while the list itself is unchanged.
         if let Some(Ok(events)) = &mut self.data.calendar {
             let (before, now) = (events.len(), Local::now());
@@ -921,14 +982,45 @@ impl App {
     }
 }
 
+fn usable(w: &Wallpaper) -> bool {
+    match w {
+        Wallpaper::Image { path } | Wallpaper::Video { path } | Wallpaper::Scene { path } => path.exists(),
+        Wallpaper::Windows | Wallpaper::Effect { .. } => true,
+    }
+}
+
+/// Whether `minutes` have passed. A little early counts, since the minute timer isn't exact, and so does a clock set back.
+fn due(since: i64, now: i64, minutes: u32) -> bool {
+    !(0..minutes.max(1) as i64 * 60 - 5).contains(&(now - since))
+}
+
+/// The wallpaper after `now`, or any other one if given a random number. None if there is no other to show.
+fn next_wallpaper(
+    all: &[Wallpaper],
+    now: &Wallpaper,
+    random: Option<u64>,
+    usable: impl Fn(&Wallpaper) -> bool,
+) -> Option<Wallpaper> {
+    let at = all.iter().position(|w| w == now).map_or(0, |i| i + 1);
+    // Those after it, then from the start. One listed twice counts once, or the rest would never be reached.
+    let mut others: Vec<&Wallpaper> = vec![];
+    for w in all[at..].iter().chain(&all[..at]) {
+        if w != now && !others.contains(&w) && usable(w) {
+            others.push(w);
+        }
+    }
+    others.get(random.map_or(0, |r| (r % others.len().max(1) as u64) as usize)).map(|w| (*w).clone())
+}
+
 fn background(work: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().stack_size(256 * 1024).spawn(work);
 }
 
 /// Shows the tray menu. Must not hold the app, since other messages arrive while it is open.
 fn tray_menu(hwnd: HWND) {
-    let Some((goodnight, paused, animated, cursor, several)) =
-        with_app(|a| (a.goodnight, a.paused, a.animated(), a.cursor.is_some(), a.mons.len() > 1))
+    let Some((goodnight, paused, animated, turns, cursor, several)) = with_app(|a| {
+        (a.goodnight, a.paused, a.animated(), a.config.rotation.on, a.cursor.is_some(), a.mons.len() > 1)
+    })
     else {
         return;
     };
@@ -940,7 +1032,10 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open DeskSpace"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, flags(goodnight, true), MENU_GOODNIGHT, w!("Goodnight\tCtrl+Alt+G"));
-        let _ = AppendMenuW(menu, flags(paused, animated), MENU_PAUSE, w!("Pause wallpaper"));
+        let _ = AppendMenuW(menu, flags(paused, animated || paused), MENU_PAUSE, w!("Pause wallpaper"));
+        if turns {
+            let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("Next wallpaper"));
+        }
         let label = if several { w!("Align cursor\tCtrl+Alt+Shift+M") } else { w!("Align cursor (one monitor)") };
         let _ = AppendMenuW(menu, flags(cursor, several), MENU_CURSOR, label);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -958,6 +1053,7 @@ fn tray_menu(hwnd: HWND) {
                 a.paused = !a.paused;
                 a.decide();
             })),
+            MENU_NEXT => drop(with_app(App::next_turn)),
             MENU_CURSOR => drop(with_app(toggle_cursor)),
             MENU_QUIT => PostQuitMessage(0),
             _ => {}
@@ -1118,5 +1214,34 @@ mod tests {
         assert_eq!(night_turn(noon, at(19, 13, 0), ts(at(19, 12, 0))), (ts(at(19, 13, 0)), Some(false)));
         assert_eq!(night_turn(None, at(19, 3, 0), ts(at(18, 23, 0))), (None, None));
         assert_eq!(night_turn(Some((60, 60)), at(19, 3, 0), None), (None, None));
+    }
+
+    #[test]
+    fn wallpapers_take_turns() {
+        let e = |n: &str| Wallpaper::Effect { name: n.into() };
+        let gone = Wallpaper::Image { path: "gone.jpg".into() };
+        let there = |w: &Wallpaper| *w != gone;
+        let all = [e("a"), gone.clone(), e("b"), e("a"), e("c")];
+        let next = |now: &Wallpaper, random| next_wallpaper(&all, now, random, there);
+        // In order, past missing files and repeats, and around.
+        assert_eq!(next(&e("a"), None), Some(e("b")));
+        assert_eq!(next(&e("b"), None), Some(e("a")));
+        assert_eq!(next_wallpaper(&[e("a"), e("b"), e("c")], &e("c"), None, there), Some(e("a")));
+        assert_eq!(next(&e("not in the list"), None), Some(e("a")));
+        assert_eq!(next_wallpaper(&[e("a"), gone.clone()], &e("a"), Some(7), there), None);
+        // Shuffled, never the same twice in a row, and each gets its turn.
+        for now in ["a", "b", "c"].map(e) {
+            let seen: Vec<_> = (0..9).filter_map(|r| next(&now, Some(r))).collect();
+            assert!(seen.len() == 9 && seen.iter().all(|w| *w != now && *w != gone));
+            assert!(["a", "b", "c"].map(e).iter().all(|w| *w == now || seen.contains(w)));
+        }
+    }
+
+    #[test]
+    fn a_turn_lasts_its_minutes() {
+        assert!(!due(1000, 1000, 30) && !due(1000, 1000 + 29 * 60, 30));
+        assert!(due(1000, 1000 + 30 * 60 - 1, 30) && due(0, 1_800_000_000, 30));
+        assert!(due(1000, 400, 30)); // the clock was set back
+        assert!(due(1000, 1060, 0));
     }
 }

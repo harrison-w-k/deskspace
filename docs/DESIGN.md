@@ -61,14 +61,41 @@ The tracker is the user's own Python program, started in a job object so it and 
 - Pictures are kept at the size they are shown. An unknown effect is skipped; a plain or see-through layer with one
   is left out, since it would be a white box.
 
+### Effects
+
+- `shaders/effects.hlsl` holds one function per effect, from a point of the wall in mm to a colour. `build.rs` compiles
+  each into its own shader, in the order of `config::EFFECTS`, so only the one shown is loaded. Soft ones are drawn at
+  half size; `gpu::FINE` lists those that need every pixel.
+- `amount` 0.5 is as designed; three chosen colours replace the effect's own by brightness. The player adds up effect
+  time itself, so a new speed never makes the picture jump. A hash of the shader file is part of `still_of`, so a
+  better looking version redraws its still.
+
+### Taking turns
+
+- Only the main app picks the next wallpaper and writes `State.turn` and `State.turned`; the player and the still
+  program read it through `Config::showing`. The minute timer looks whether the time is over, but not while locked,
+  off, in goodnight, paused or with every screen covered. On battery only the still changes.
+
+### Settings window
+
+- One background thread makes every thumbnail, still and widget sample; a page's pictures are freed when another is
+  opened. The letter texture is capped at 2048 px, which saves about 15 MB. Nothing redraws while idle except the
+  Sound preview, at 20 fps and only with focus.
+- `DESKSPACE_SHOT=<folder>` saves a PNG of every page from a window that is only ever visible off-screen;
+  `DESKSPACE_SHOT_SIZE` and `DESKSPACE_SHOT_SCALE` change it.
+
 ### Widgets
 Small layered windows at the bottom of the window stack, redrawn only when their content changes.
 - They can't be moved on the desktop. `place::widgets` decides where they go for both programs, so the settings page
   shows what the desktop does.
-- They have no background, so text and shapes carry a thin shadow to stay readable on bright wallpapers.
+- They have no background unless a card is chosen, so text and shapes carry a thin shadow to stay readable on bright wallpapers.
 - Claude plan limits come from `claude -p /usage`, which answers without calling a model. DeskSpace never touches
   the login. The text is meant for people, so a later Claude Code may change it; `claude::parse` is the place to fix.
   The status line gets the same numbers as JSON, but only while a terminal session runs, and it is often taken.
+- Widgets with no place of their own fill a column on the right, around those that were put there, then another beside it.
+- `figure.rs` draws the visualizer straight into pixels, half of it, then mirrors it. Glow is drawn at a quarter of
+  the size and enlarged, which looks the same at a third of the cost.
+- Goodnight's hours act only at their turning points (`night_turn`), so a change by hand holds until the next one.
 - The visualizer records the speakers' output (WASAPI loopback) only while the volume meter shows sound.
 - Vitals come from performance counters (GPU engines, the ACPI thermal zone) and, for GPU temperature, from
   `D3DKMTQueryAdapterInfo`. A GPU that did nothing since the last look isn't asked, as that could wake it. The thermal

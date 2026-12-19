@@ -2,15 +2,15 @@
 //!
 //! A process of its own, so ending it gives back every byte the GPU driver and decoder took, and a
 //! crash in either can't touch the mouse. The main app sends one byte whenever it changes which
-//! monitors should move (bit per monitor) or the colours in the settings, and closing the pipe ends the player.
+//! monitors should move (bit per monitor) or how the wallpaper looks in the settings, and closing the pipe ends the player.
 
 use crate::{
     desktop,
-    gpu::{EFFECT_START, Gpu, Part, Source},
+    gpu::{EFFECT_START, Gpu, Part, Source, effect_look},
     video::SECOND,
     view::View,
 };
-use deskspace_core::{Config, placed_monitors};
+use deskspace_core::{Config, State, placed_monitors};
 use std::{
     io::Read,
     sync::{
@@ -55,7 +55,8 @@ pub fn run() -> Result<()> {
         std::process::exit(0);
     });
 
-    let config = Config::load();
+    let mut config = Config::load();
+    config.wallpaper = config.showing(&State::load()).clone();
     let mons = placed_monitors(&config);
     let mut view = View::new(&config, &mons);
     let gpu = Gpu::new()?;
@@ -78,9 +79,14 @@ pub fn run() -> Result<()> {
     let mut zero: Option<Instant> = None;
     let mut last = i64::MIN / 2;
     let mut frames = 0i64;
+    // Seconds of the effect, which may run faster or slower.
+    let mut played = 0f64;
     loop {
         if told.swap(false, Relaxed) {
-            let config = Config::load();
+            let config = Config { wallpaper: config.wallpaper.clone(), ..Config::load() };
+            if let Source::Effect { look, .. } = &mut source {
+                *look = effect_look(&config);
+            }
             for (s, m) in screens.iter_mut().zip(&mons) {
                 s.part.recolour(&config, m);
                 s.shown = false; // draws it again, even a picture that is holding still
@@ -105,9 +111,10 @@ pub fn run() -> Result<()> {
                 }
                 time
             }
-            Source::Effect { time, .. } => {
+            Source::Effect { time, look, .. } => {
                 frames += 1;
-                *time = EFFECT_START + (frames * step) as f32 / SECOND as f32;
+                played += step as f64 / SECOND as f64 * look.speed as f64;
+                *time = EFFECT_START + played as f32;
                 frames * step
             }
             Source::Scene(scene) => {
@@ -134,6 +141,7 @@ pub fn run() -> Result<()> {
         let moving = match &source {
             Source::Image { .. } => false,
             Source::Scene(s) => s.moving,
+            Source::Effect { look, .. } => look.speed > 0.0,
             _ => true,
         };
         for (i, s) in screens.iter_mut().enumerate() {

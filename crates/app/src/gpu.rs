@@ -7,7 +7,7 @@ use crate::{
 };
 use deskspace_core::{
     Config, Monitor, Rect, Wallpaper,
-    config::{EFFECTS, Follow, Look},
+    config::{EFFECTS, EffectLook, Follow, Look},
     layout::{Angle, Framing, Glass, canvas, crop, glass},
 };
 use std::path::Path;
@@ -27,7 +27,14 @@ use windows::{
 
 /// Effects start here, so a still and the moving version begin with the same frame.
 pub const EFFECT_START: f32 = 20.0;
-const ROOM: u32 = 3;
+
+/// Compiled apart, so the driver only ever sees the one that is shown.
+macro_rules! effects {
+    ($($i:literal)*) => { [$(include_bytes!(concat!(env!("OUT_DIR"), "/effect_", $i, ".cso"))),*] };
+}
+static SHADERS: [&[u8]; EFFECTS.len()] = effects!(0 1 2 3 4 5 6 7 8 9 10 11);
+/// Effects with lines and edges, which need every pixel. The others are soft.
+const FINE: [u32; 2] = [3, 9];
 const SAME: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
 /// How much larger than the screens a picture is drawn when it follows the viewer.
 const SPARE: f64 = 1.12;
@@ -39,24 +46,25 @@ struct Frame {
     place: [f32; 4],
     canvas: [f32; 2],
     time: f32,
-    effect: u32,
+    _pad: f32,
     used: [f32; 2],
     full_range: u32,
     bt601: u32,
     eye: [f32; 3],
     has_depth: u32,
     home: [f32; 3],
-    _pad: f32,
+    amount: f32,
     slack: [f32; 4],
     glass: [[f32; 4]; 3],
     look: [[f32; 4]; 3],
+    tones: [[f32; 4]; 3],
 }
 
 pub enum Source {
     /// `depth` says how near each part is: white near, black far.
     Image { view: ID3D11ShaderResourceView, size: (f64, f64), depth: Option<ID3D11ShaderResourceView> },
     Video(Video),
-    Effect { index: u32, time: f32 },
+    Effect { shader: ID3D11PixelShader, index: u32, time: f32, look: EffectLook },
     Scene(Box<Scene>),
 }
 
@@ -66,7 +74,6 @@ pub struct Gpu {
     vs: ID3D11VertexShader,
     ps_image: ID3D11PixelShader,
     ps_video: ID3D11PixelShader,
-    ps_effect: ID3D11PixelShader,
     frame: ID3D11Buffer,
 }
 
@@ -100,11 +107,6 @@ impl Gpu {
 
             let mut vs = None;
             device.CreateVertexShader(include_bytes!(concat!(env!("OUT_DIR"), "/vs_main.cso")), None, Some(&mut vs))?;
-            let pixel = |code: &[u8]| {
-                let mut ps = None;
-                device.CreatePixelShader(code, None, Some(&mut ps))?;
-                made(ps)
-            };
             let mut frame = None;
             let desc = D3D11_BUFFER_DESC {
                 ByteWidth: size_of::<Frame>() as u32,
@@ -125,9 +127,8 @@ impl Gpu {
             ctx.PSSetSamplers(0, Some(&[sampler]));
             Ok(Self {
                 vs: made(vs)?,
-                ps_image: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/ps_image.cso")))?,
-                ps_video: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/ps_video.cso")))?,
-                ps_effect: pixel(include_bytes!(concat!(env!("OUT_DIR"), "/ps_effect.cso")))?,
+                ps_image: pixel(&device, include_bytes!(concat!(env!("OUT_DIR"), "/ps_image.cso")))?,
+                ps_video: pixel(&device, include_bytes!(concat!(env!("OUT_DIR"), "/ps_video.cso")))?,
                 frame: made(frame)?,
                 device,
                 ctx,
@@ -146,10 +147,11 @@ impl Gpu {
                 Ok(Source::Image { view, size, depth })
             }
             Wallpaper::Video { path } => Ok(Source::Video(Video::open(&self.device, path)?)),
-            Wallpaper::Effect { name } => Ok(Source::Effect {
-                index: EFFECTS.iter().position(|e| e == name).unwrap_or(0) as u32,
-                time: EFFECT_START,
-            }),
+            Wallpaper::Effect { name } => {
+                let index = EFFECTS.iter().position(|e| e == name).unwrap_or(0);
+                let shader = pixel(&self.device, SHADERS[index])?;
+                Ok(Source::Effect { shader, index: index as u32, time: EFFECT_START, look: effect_look(config) })
+            }
             Wallpaper::Scene { path } => {
                 let canvas = canvas(mons);
                 // Pixels of the sharpest monitor that one of the scene covers.
@@ -260,7 +262,7 @@ impl Gpu {
             used: [1.0, 1.0],
             eye,
             home: [part.canvas[0] / 2.0, part.canvas[1] / 2.0, DISTANCE],
-            slack: [part.slack[0], part.slack[1], 0.0, 0.0],
+            slack: [part.slack[0], part.slack[1], part.focus[0], part.focus[1]],
             glass: part.glass(eye).map(|r| [r[0] as f32, r[1] as f32, r[2] as f32, 0.0]),
             look: part.look,
             ..Default::default()
@@ -274,9 +276,13 @@ impl Gpu {
                 (frame.used, frame.full_range, frame.bt601) = (v.used, v.full_range as u32, v.bt601 as u32);
                 self.fill(&self.ps_video, &v.views, &frame, target);
             }
-            Source::Effect { index, time } => {
-                (frame.effect, frame.time) = (*index, *time);
-                self.fill(&self.ps_effect, &[None, None], &frame, target);
+            Source::Effect { shader, time, look, .. } => {
+                (frame.time, frame.amount) = (*time, look.amount);
+                if let Some(tones) = look.colors {
+                    // The 1 says there are any.
+                    frame.tones = tones.map(|c| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]);
+                }
+                self.fill(shader, &[None, None], &frame, target);
             }
             Source::Scene(_) => unreachable!(),
         }
@@ -304,6 +310,12 @@ impl Gpu {
             self.ctx.OMSetRenderTargets(None, None);
         }
     }
+}
+
+fn pixel(device: &ID3D11Device, code: &[u8]) -> Result<ID3D11PixelShader> {
+    let mut ps = None;
+    unsafe { device.CreatePixelShader(code, None, Some(&mut ps))? };
+    made(ps)
 }
 
 /// The first picture of a file, upright, as BGRA.
@@ -375,6 +387,13 @@ fn look(config: &Config, m: &Monitor) -> [[f32; 4]; 3] {
     config.colors.get(&m.key).filter(|l| **l != Look::default()).map_or(SAME, Look::matrix)
 }
 
+/// How the effect shown is drawn. Edited by hand or not, what comes back is in range.
+pub fn effect_look(config: &Config) -> EffectLook {
+    let Wallpaper::Effect { name } = &config.wallpaper else { return EffectLook::default() };
+    let look = config.effects.get(name).copied().unwrap_or_default();
+    EffectLook { speed: look.speed.clamp(0.0, 3.0), amount: look.amount.clamp(0.0, 1.0), ..look }
+}
+
 /// What one monitor shows.
 pub struct Part {
     pub crop: Rect,
@@ -382,6 +401,8 @@ pub struct Part {
     pub canvas: [f32; 2],
     /// Spare picture around all monitors, as a fraction of it, to move into when the point of view does.
     pub slack: [f32; 2],
+    /// The middle of the primary monitor, where an effect puts what matters most, in mm like `place`.
+    focus: [f32; 2],
     /// Size it is drawn at.
     pub pixels: (u32, u32),
     angle: Angle,
@@ -405,16 +426,17 @@ impl Part {
         let full = (m.px.w as u32, m.px.h as u32);
         let pixels = match source {
             _ if !lean => full,
-            // Fine lines need every pixel; clouds don't.
-            Source::Effect { index: ROOM, .. } => full,
+            Source::Effect { index, .. } if FINE.contains(index) => full,
             Source::Effect { .. } => (full.0.div_ceil(2), full.1.div_ceil(2)),
             _ => (
                 full.0.min((crop.w * picture.0).ceil() as u32).max(1),
                 full.1.min((crop.h * picture.1).ceil() as u32).max(1),
             ),
         };
+        let first = all.iter().find(|m| m.primary).unwrap_or(m).mm;
+        let focus = [(first.x + first.w / 2.0 - canvas.x) as f32, (first.y + first.h / 2.0 - canvas.y) as f32];
         let place = Rect { x: m.mm.x - canvas.x, y: m.mm.y - canvas.y, ..m.mm };
-        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], slack, pixels, angle: m.angle, look: look(config, m) }
+        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], slack, focus, pixels, angle: m.angle, look: look(config, m) }
     }
 
     /// Which point of the flat wall, in parts of `place`, is seen through a point of the monitor.

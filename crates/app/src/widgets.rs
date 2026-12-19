@@ -9,7 +9,7 @@ use crate::{
     vitals::Vitals,
     weather::Weather,
 };
-use chrono::{DateTime, Local, Timelike};
+use chrono::{DateTime, Local, NaiveDate, Timelike};
 use deskspace_core::{Config, Monitor, WidgetKind, config::{Card, Face, Ink, Phone, Style as Look, Weight}, place::{self, full_size}};
 use std::{cell::{Cell, RefCell}, f32::consts::PI};
 use windows::{
@@ -28,10 +28,17 @@ use windows::{
 };
 use windows_numerics::Vector2;
 
+#[path = "extras.rs"]
+mod extras;
+
 #[derive(Default)]
 pub struct Data {
     pub weather: Option<std::result::Result<Weather, String>>,
     pub calendar: Option<std::result::Result<Vec<Event>, String>>,
+    /// Days of this month with events.
+    pub busy: std::collections::BTreeSet<NaiveDate>,
+    /// From `Painter::note_height`.
+    pub note_height: f32,
     pub claude: Option<std::result::Result<Limits, String>>,
     pub bars: Bars,
     pub media: Option<Media>,
@@ -58,6 +65,8 @@ type Box4 = (f32, f32, f32, f32);
 pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
     let (w, h) = full_size(config, kind, m);
     let h = match kind {
+        kind if extras::unset(config, kind) => 52.0,
+        WidgetKind::Note => data.note_height,
         WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
         WidgetKind::Weather if !matches!(data.weather, Some(Ok(_))) => 52.0,
         WidgetKind::Vitals if data.vitals.is_none() => 52.0,
@@ -69,6 +78,16 @@ pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32
         _ => h,
     };
     (w, h)
+}
+
+/// Has nothing to show until something is chosen in the settings, which a click opens.
+pub fn unset(config: &Config, kind: WidgetKind) -> bool {
+    match kind {
+        WidgetKind::Weather => config.city.is_none(),
+        WidgetKind::Calendar => config.calendar.is_none(),
+        WidgetKind::Phone => config.phone.is_none(),
+        _ => extras::unset(config, kind),
+    }
 }
 
 /// The colour chosen in Windows' settings, light enough to see on a dark wallpaper.
@@ -431,13 +450,7 @@ impl Painter {
             let (color, alpha) = if s.goodnight { (0x3A3F4A, 0.6) } else { (WHITE, 0.92) };
             return self.icon("\u{E708}", (0.0, 0.0, w, h), 20.0, color, alpha);
         }
-        let unset = match kind {
-            WidgetKind::Weather => s.config.city.is_none(),
-            WidgetKind::Calendar => s.config.calendar.is_none(),
-            WidgetKind::Phone => s.config.phone.is_none(),
-            _ => false,
-        };
-        if unset {
+        if unset(s.config, kind) {
             self.clickable((0.0, 0.0, w, h))?; // opens the settings
         }
         let line = |y: f32, h: f32| (18.0, y, w - 36.0, h);
@@ -454,7 +467,7 @@ impl Painter {
                 (Some(c), Some(Ok(now))) => {
                     let known = !now.sky.is_empty();
                     if known {
-                        self.sky(now.sky, (16.0, 18.0), 46.0, !(6..20).contains(&s.now.hour()))?;
+                        self.sky(now.sky, (16.0, 18.0), 46.0, !now.day)?;
                     }
                     let (x, degrees) = (if known { 74.0 } else { 18.0 }, format!("{}°", now.now));
                     let large = self.fit(&degrees, 42.0, Style::Light, 84.0)?;
@@ -466,6 +479,9 @@ impl Painter {
                     let range = format!("{}° / {}°", now.high, now.low);
                     self.text(&range, right(31.0), 13.0, WHITE, 0.84, Style::Right)?;
                     self.text(&c.name, right(51.0), 12.0, WHITE, 0.72, Style::Right)?;
+                    if s.config.forecast {
+                        self.forecast(&now.next, w)?;
+                    }
                 }
                 (Some(_), Some(Err(e))) => self.note("Weather", e, w)?,
                 (Some(_), None) => self.note("Weather", "Loading", w)?,
@@ -488,25 +504,9 @@ impl Painter {
                 }
             },
             WidgetKind::Vitals => match s.data.vitals {
+                _ if s.config.vitals.is_empty() => self.note("System", "Choose rows in DeskSpace", w)?,
                 None => self.note("System", "Loading", w)?,
-                Some(v) => {
-                    let with = |load, temp: Option<u32>| match temp {
-                        Some(t) => format!("{load}%  ·  {t}°C"),
-                        None => format!("{load}%"),
-                    };
-                    let full = (100.0 * v.used / v.total.max(1.0)) as u32;
-                    let parts = [
-                        ("Processor", with(v.cpu, v.cpu_temp), v.cpu),
-                        ("Graphics", with(v.gpu, v.gpu_temp), v.gpu),
-                        ("Memory", format!("{:.1} of {:.0} GB", v.used, v.total), full),
-                    ];
-                    for (i, (name, value, percent)) in parts.into_iter().enumerate() {
-                        let y = 8.0 + 37.0 * i as f32;
-                        self.text(name, (18.0, y, 110.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
-                        self.text(&value, (128.0, y, w - 146.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-                        self.bar(y + 23.0, w, percent, if percent >= 90 { NEARLY_OUT } else { s.data.accent })?;
-                    }
-                }
+                Some(v) => self.vitals(&v, s, w)?,
             },
             WidgetKind::Phone => match s.data.phone {
                 Some(p) => {
@@ -545,7 +545,10 @@ impl Painter {
                     }
                 }
             },
-            WidgetKind::Month | WidgetKind::Note | WidgetKind::Countdown | WidgetKind::World => self.note(kind.label(), "Soon", w)?,
+            WidgetKind::Month => self.month(s, w, h)?,
+            WidgetKind::Note => self.jotting(s, w)?,
+            WidgetKind::Countdown => self.countdown(s, w)?,
+            WidgetKind::World => self.world(s, w)?,
             WidgetKind::Visualizer | WidgetKind::Goodnight => {}
         }
         Ok(())
@@ -881,6 +884,7 @@ impl Painter {
             Style::Bold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Right => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
             Style::RightBold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING),
+            Style::Center => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             Style::Light => (large, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Icon => (w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
         };
@@ -970,6 +974,7 @@ enum Style {
     Light,
     Right,
     RightBold,
+    Center,
     Icon,
 }
 
@@ -1183,7 +1188,7 @@ mod tests {
         });
         Data {
             bars: music(0),
-            weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky: "Partly cloudy" })),
+            weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky: "Partly cloudy", day: true, next: vec![] })),
             media: Some(Media { title: "Weightless".into(), artist: "Marconi Union".into(), playing: true, art: Some((112, art.collect())) }),
             claude: Some(Ok(Limits { five_hours: limit(42, 3), week: limit(91, 80) })),
             calendar: Some(Ok(vec![
@@ -1193,8 +1198,9 @@ mod tests {
             ])),
             phone: Some(Phone { level: 15, at: now.timestamp() - 300 }),
             phone_listening: true,
-            vitals: Some(Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5 }),
+            vitals: Some(Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5, ..Default::default() }),
             accent,
+            ..Default::default()
         }
     }
 
@@ -1298,7 +1304,7 @@ mod tests {
         let skies = ["Clear", "Mostly clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"];
         for (i, sky) in skies.into_iter().enumerate() {
             for (row, hours) in [0, 12].into_iter().enumerate() {
-                let data = Data { weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky })), accent, ..Default::default() };
+                let data = Data { weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky, day: true, next: vec![] })), accent, ..Default::default() };
                 let now = now + chrono::Duration::hours(hours);
                 // Only the left part stays visible, as the next one is drawn over it.
                 let mut one = Sheet::new(px(300.0), px(60.0), dark);

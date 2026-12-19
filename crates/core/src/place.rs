@@ -2,6 +2,9 @@
 
 use crate::{Config, Monitor, Px, WidgetKind, config::{Face, Position}};
 
+/// The height at which a long note is cut off.
+pub const NOTE_MOST: f32 = 264.0;
+
 /// Width and height at 100% scaling and normal size, when it has everything to show.
 pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
     match kind {
@@ -20,7 +23,11 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
         WidgetKind::Phone => (300.0, 70.0),
         WidgetKind::Calendar => (300.0, 240.0),
         WidgetKind::Month => (260.0, 236.0),
-        WidgetKind::Note => (300.0, 160.0),
+        WidgetKind::Note => {
+            // About as tall as it will be; only the font can say exactly.
+            let rows: usize = config.note.lines().map(|l| 1 + l.chars().count() / 38).sum();
+            (300.0, (24.0 + 20.0 * rows as f32).clamp(52.0, NOTE_MOST))
+        }
         WidgetKind::Countdown => (300.0, 92.0),
         WidgetKind::World => (300.0, 12.0 + 40.0 * config.world.len().clamp(1, 6) as f32),
         WidgetKind::Goodnight => (52.0, 52.0),

@@ -489,6 +489,9 @@ pub struct State {
     pub turn: Option<Wallpaper>,
     /// Kept, so a restart in the night doesn't light up the room.
     pub goodnight: bool,
+    /// The last turning point of `Config::goodnight_hours` that was acted on, in local seconds since 1970.
+    /// Kept, so that a change made by hand since then holds through a restart.
+    pub goodnight_turn: Option<i64>,
 }
 
 pub fn dir() -> PathBuf {

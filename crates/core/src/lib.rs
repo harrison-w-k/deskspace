@@ -1,4 +1,5 @@
 pub mod config;
+pub mod http;
 pub mod layout;
 pub mod lbm;
 pub mod monitor;

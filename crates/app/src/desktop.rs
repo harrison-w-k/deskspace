@@ -60,10 +60,10 @@ pub fn register_wall_class() -> Result<()> {
     Ok(())
 }
 
-/// One black window behind the icons, filling a monitor. Shown straight away only if asked.
-pub fn wall_window(m: &Monitor, show: bool) -> Result<HWND> {
+/// Pure black over one monitor's desktop and icons, below every other window.
+/// It can't go behind the icons: only what the GPU presents shows up there.
+pub fn black_window(m: &Monitor) -> Result<HWND> {
     unsafe {
-        let (parent, below) = wallpaper_layer().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
             WALL_CLASS,
@@ -73,6 +73,47 @@ pub fn wall_window(m: &Monitor, show: bool) -> Result<HWND> {
             m.px.y,
             m.px.w,
             m.px.h,
+            // Owned by the desktop, so "show desktop" keeps it.
+            progman(),
+            None,
+            Some(GetModuleHandleW(None)?.into()),
+            None,
+        )?;
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags)?;
+        Ok(hwnd)
+    }
+}
+
+/// After Win+D, Windows 11 draws the wallpaper over widgets unless a window covers the space behind the
+/// icons. This is that window: see-through, across all monitors.
+pub fn anchor(mons: &[Monitor]) -> Option<HWND> {
+    let left = mons.iter().map(|m| m.px.x).min()?;
+    let top = mons.iter().map(|m| m.px.y).min()?;
+    let right = mons.iter().map(|m| m.px.right()).max()?;
+    let bottom = mons.iter().map(|m| m.px.bottom()).max()?;
+    let hwnd = wall_window(Px { x: left, y: top, w: right - left, h: bottom - top }).ok()?;
+    unsafe {
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+    }
+    Some(hwnd)
+}
+
+/// A hidden window behind the icons.
+pub fn wall_window(px: Px) -> Result<HWND> {
+    unsafe {
+        let (parent, below) = wallpaper_layer().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW,
+            WALL_CLASS,
+            None,
+            WS_POPUP,
+            px.x,
+            px.y,
+            px.w,
+            px.h,
             None,
             None,
             Some(GetModuleHandleW(None)?.into()),
@@ -81,17 +122,16 @@ pub fn wall_window(m: &Monitor, show: bool) -> Result<HWND> {
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
         SetWindowLongPtrW(hwnd, GWL_STYLE, (WS_CHILD | WS_CLIPSIBLINGS).0 as isize);
         SetParent(hwnd, Some(parent))?;
-        let mut at = [POINT { x: m.px.x, y: m.px.y }];
+        let mut at = [POINT { x: px.x, y: px.y }];
         MapWindowPoints(None, Some(parent), &mut at);
-        let show = if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS(0) };
         SetWindowPos(
             hwnd,
             Some(below.unwrap_or(HWND_TOP)),
             at[0].x,
             at[0].y,
-            m.px.w,
-            m.px.h,
-            SWP_NOACTIVATE | SWP_FRAMECHANGED | show,
+            px.w,
+            px.h,
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
         )?;
         Ok(hwnd)
     }

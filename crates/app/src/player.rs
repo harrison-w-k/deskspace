@@ -60,7 +60,7 @@ pub fn run() -> Result<()> {
     desktop::register_wall_class()?;
     let mut screens = vec![];
     for m in &mons {
-        let hwnd = desktop::wall_window(m, false)?;
+        let hwnd = desktop::wall_window(m.px)?;
         let part = Part::of(m, &mons, &source, &config, true);
         let chain = swap_chain(&gpu.device, hwnd, part.pixels)?;
         let target = gpu.target(&unsafe { chain.GetBuffer(0)? })?;

@@ -4,6 +4,7 @@ pub mod layout;
 pub mod lbm;
 pub mod monitor;
 pub mod secret;
+pub mod startup;
 
 pub use config::{Config, State, Wallpaper, WidgetKind};
 pub use layout::{Framing, Px, Rect};

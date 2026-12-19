@@ -87,6 +87,7 @@ struct App {
     player_crashes: u32,
     moving: u8,
     all_covered_since: Option<Instant>,
+    anchor: Option<HWND>,
     black: Vec<HWND>,
     goodnight: bool,
     paused: bool,
@@ -177,6 +178,7 @@ pub fn run() -> Result<()> {
             player_crashes: 0,
             moving: 0,
             all_covered_since: None,
+            anchor: None,
             black: vec![],
             goodnight: false,
             paused: false,
@@ -286,6 +288,12 @@ impl App {
             self.state.still_of = still_of;
             let _ = self.state.save();
         }
+        unsafe {
+            if let Some(old) = self.anchor.take() {
+                let _ = DestroyWindow(old);
+            }
+        }
+        self.anchor = desktop::anchor(&self.mons);
         if self.goodnight {
             self.blacken();
         }
@@ -395,7 +403,7 @@ impl App {
 
     fn blacken(&mut self) {
         self.unblacken();
-        self.black = self.mons.iter().filter_map(|m| desktop::wall_window(m, true).ok()).collect();
+        self.black = self.mons.iter().filter_map(|m| desktop::black_window(m).ok()).collect();
     }
 
     fn unblacken(&mut self) {

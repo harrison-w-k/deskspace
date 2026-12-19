@@ -47,7 +47,7 @@ pub fn chosen(config: &Config, kind: WidgetKind) -> Option<&Position> {
 }
 
 /// Each shown widget, the monitor it is on and its place there, in pixels: where it was put, or in a column
-/// down the right side.
+/// down the right side, around those that were put there, and then in another column beside it.
 pub fn widgets(
     config: &Config,
     mons: &[Monitor],
@@ -58,29 +58,61 @@ pub fn widgets(
     }
     let primary = mons.iter().position(|m| m.primary).unwrap_or(0);
     let find = |key: &String| mons.iter().position(|m| m.key == *key);
-    let mut column = vec![24.0f32; mons.len()];
-    let place = |(&kind, assigned): (&WidgetKind, &Option<String>)| {
-        let put = chosen(config, kind).and_then(|p| Some((find(&p.monitor)?, p)));
-        let on = put.map(|p| p.0).or_else(|| assigned.as_ref().and_then(find)).unwrap_or(primary);
+    let inside = |m: &Monitor, x: i32, y: i32, (w, h): (i32, i32)| Px {
+        x: x.clamp(m.px.x, (m.px.right() - w).max(m.px.x)),
+        y: y.clamp(m.px.y, (m.px.bottom() - h).max(m.px.y)),
+        w,
+        h,
+    };
+    let sized = |kind, m: &Monitor| {
+        let ((w, h), k) = (size(kind, m), scale(config, kind, m));
+        ((w * k).round() as i32, (h * k).round() as i32)
+    };
+    // Those with a place of their own first, so the others can go around them.
+    let mut all: Vec<_> = config
+        .widgets
+        .iter()
+        .map(|(&kind, assigned)| {
+            let put = chosen(config, kind).and_then(|p| Some((find(&p.monitor)?, p)));
+            let on = put.map(|p| p.0).or_else(|| assigned.as_ref().and_then(find)).unwrap_or(primary);
+            let m = &mons[on];
+            let (w, h) = sized(kind, m);
+            let at = match put {
+                Some((_, p)) => Some((m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32)),
+                // In the middle, clear of the taskbar.
+                None if kind == WidgetKind::Visualizer => Some((m.px.x + (m.px.w - w) / 2, m.px.y + m.px.h * 9 / 10 - h)),
+                None => None,
+            };
+            (kind, on, at.map(|(x, y)| inside(m, x, y, (w, h))))
+        })
+        .collect();
+    for i in 0..all.len() {
+        let (kind, on, None) = all[i] else { continue };
         let m = &mons[on];
-        let (dw, dh) = size(kind, m);
-        let k = scale(config, kind, m);
-        let (w, h) = ((dw * k).round() as i32, (dh * k).round() as i32);
-        let (x, y) = match put {
-            Some((_, p)) => (m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32),
-            // In the middle, below the column and clear of the taskbar.
-            None if kind == WidgetKind::Visualizer => (m.px.x + (m.px.w - w) / 2, m.px.y + m.px.h * 9 / 10 - h),
-            None => {
-                let y = column[on];
-                column[on] += h as f32 / m.scale + 12.0;
-                (m.px.right() - w - (24.0 * m.scale) as i32, m.px.y + (y * m.scale) as i32)
+        let (w, h) = sized(kind, m);
+        let [edge, gap, taskbar] = [24.0, 12.0, 48.0].map(|d| (d * m.scale) as i32);
+        let first = (m.px.right() - w - edge, m.px.y + edge);
+        let (mut x, mut y) = first;
+        let free = loop {
+            if x < m.px.x {
+                break inside(m, first.0, first.1, (w, h)); // everything is full
+            }
+            let spot = inside(m, x, y, (w, h));
+            // The visualizer is mostly air, and as wide as several columns.
+            let taken = all.iter().filter(|o| o.0 != WidgetKind::Visualizer).filter_map(|o| o.2).find(|o| {
+                o.x < spot.right() && spot.x < o.right() && o.y < y + h + gap && y < o.bottom() + gap
+            });
+            match taken {
+                Some(o) => y = o.bottom() + gap,
+                None if y + h > m.px.bottom() - taskbar && y > first.1 => {
+                    (x, y) = (x - (300.0 * m.scale) as i32 - gap, first.1);
+                }
+                None => break spot,
             }
         };
-        let x = x.clamp(m.px.x, (m.px.right() - w).max(m.px.x));
-        let y = y.clamp(m.px.y, (m.px.bottom() - h).max(m.px.y));
-        (kind, on, Px { x, y, w, h })
-    };
-    config.widgets.iter().map(place).collect()
+        all[i].2 = Some(free);
+    }
+    all.into_iter().filter_map(|(kind, on, px)| Some((kind, on, px?))).collect()
 }
 
 #[cfg(test)]
@@ -115,6 +147,21 @@ mod tests {
         assert_eq!(at(&c)[0], (WidgetKind::Clock, 0, Px { x: 1352, y: 48, w: 600, h: 184 }));
         c.sizes.insert(WidgetKind::Clock, 1.5);
         assert_eq!(at(&c)[0], (WidgetKind::Clock, 0, Px { x: 1052, y: 48, w: 900, h: 276 }));
+        c.sizes.clear();
+        // One put at the top of the column is passed by, and what doesn't fit below starts another column.
+        c.widgets.extend([(WidgetKind::Date, None), (WidgetKind::Month, None), (WidgetKind::Weather, None)]);
+        c.places = [(WidgetKind::Date, Position { assigned: None, monitor: "a".into(), x: 0.7, y: 0.0 })].into();
+        let found = at(&c);
+        let of = |kind| found.iter().find(|f| f.0 == kind).unwrap().2;
+        assert_eq!(of(WidgetKind::Clock), Px { x: 1352, y: 128, w: 600, h: 184 });
+        for (i, a) in found.iter().enumerate().filter(|a| a.1.0 != WidgetKind::Visualizer) {
+            for b in found[i + 1..].iter().filter(|b| b.0 != WidgetKind::Visualizer) {
+                let (p, q) = (a.2, b.2);
+                let apart = p.right() <= q.x || q.right() <= p.x || p.bottom() <= q.y || q.bottom() <= p.y;
+                assert!(apart, "{a:?} {b:?}");
+            }
+        }
+        assert!(of(WidgetKind::Month).x < 1352 || of(WidgetKind::Weather).x < 1352);
         assert!(widgets(&c, &[], |kind, m| full_size(&c, kind, m)).is_empty());
     }
 }

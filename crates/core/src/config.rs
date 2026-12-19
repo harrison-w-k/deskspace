@@ -14,7 +14,17 @@ pub enum Wallpaper {
 }
 
 /// Built-in effects, in the order the shader numbers them.
-pub const EFFECTS: [&str; 3] = ["Aurora", "Starfield", "Rain"];
+pub const EFFECTS: [&str; 4] = ["Aurora", "Starfield", "Rain", "Room"];
+
+/// What the wallpaper's point of view follows, so that it looks like space behind the screens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    #[default]
+    Nothing,
+    Mouse,
+    Head,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -72,6 +82,13 @@ pub struct Config {
     pub wallpaper: Wallpaper,
     pub framing: Framing,
     pub fps: u32,
+    pub follow: Follow,
+    /// How strongly: 1 is what a real window would do.
+    pub depth: f64,
+    /// The monitor the camera sits on (None: the primary one).
+    pub camera_on: Option<String>,
+    /// Folder of the head tracker (None: "wallpaper tracking" on the desktop).
+    pub tracker: Option<PathBuf>,
     /// Shown widgets, and the monitor each is on (None: the primary one).
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
     pub city: Option<City>,
@@ -89,6 +106,10 @@ impl Default for Config {
             wallpaper: Wallpaper::Windows,
             framing: Framing::default(),
             fps: 30,
+            follow: Follow::Nothing,
+            depth: 1.0,
+            camera_on: None,
+            tracker: None,
             widgets: WidgetKind::ALL.into_iter().map(|k| (k, None)).collect(),
             city: None,
             fahrenheit: true,
@@ -146,6 +167,10 @@ impl Config {
     }
     pub fn save(&self) -> io::Result<()> {
         save("config.json", self)
+    }
+    pub fn tracker_folder(&self) -> PathBuf {
+        let home = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+        self.tracker.clone().unwrap_or_else(|| home().join("Desktop").join("wallpaper tracking"))
     }
 }
 

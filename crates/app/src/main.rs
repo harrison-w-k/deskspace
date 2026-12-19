@@ -11,6 +11,7 @@ mod player;
 mod spectrum;
 mod still;
 mod video;
+mod view;
 mod weather;
 mod widgets;
 

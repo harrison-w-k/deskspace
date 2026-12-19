@@ -1,7 +1,10 @@
 //! `deskspace --still`: draws each monitor's part of the wallpaper once and gives it to Windows as
 //! the normal desktop wallpaper, then exits. Nothing stays in memory for it.
 
-use crate::gpu::{Gpu, Part, Source, made};
+use crate::{
+    gpu::{Gpu, Part, Source, made},
+    view,
+};
 use deskspace_core::{Config, Monitor, Wallpaper, config, placed_monitors};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -113,13 +116,13 @@ pub fn render(config: &Config, mons: &[Monitor], folder: &Path, name: &str) -> R
         .map(|(i, m)| {
             let part = Part::of(m, mons, &source, config, false);
             let file = folder.join(format!("{name}-{i}.png"));
-            save(&gpu, &source, &part, &file)?;
+            save(&gpu, &source, &part, view::home(mons), &file)?;
             Ok(file)
         })
         .collect()
 }
 
-fn save(gpu: &Gpu, source: &Source, part: &Part, file: &Path) -> Result<()> {
+fn save(gpu: &Gpu, source: &Source, part: &Part, eye: view::Eye, file: &Path) -> Result<()> {
     let (w, h) = part.pixels;
     let mut desc = D3D11_TEXTURE2D_DESC {
         Width: w,
@@ -139,7 +142,7 @@ fn save(gpu: &Gpu, source: &Source, part: &Part, file: &Path) -> Result<()> {
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         gpu.device.CreateTexture2D(&desc, None, Some(&mut readable))?;
         let (drawn, readable): (ID3D11Texture2D, ID3D11Texture2D) = (made(drawn)?, made(readable)?);
-        gpu.draw(source, part, &gpu.target(&drawn)?);
+        gpu.draw(source, part, eye, &gpu.target(&drawn)?);
         gpu.ctx.CopyResource(&readable, &drawn);
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         gpu.ctx.Map(&readable, 0, D3D11_MAP_READ, 0, Some(&mut map))?;

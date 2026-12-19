@@ -1,10 +1,13 @@
 //! Draws the part of an image, video or effect that one monitor shows.
 
-use crate::video::Video;
+use crate::{
+    video::Video,
+    view::{DISTANCE, Eye},
+};
 use deskspace_core::{
     Config, Monitor, Rect, Wallpaper,
-    config::EFFECTS,
-    layout::{bounds, crop},
+    config::{EFFECTS, Follow},
+    layout::{Framing, bounds, crop},
 };
 use std::path::Path;
 use windows::{
@@ -23,6 +26,9 @@ use windows::{
 
 /// Effects start here, so a still and the moving version begin with the same frame.
 pub const EFFECT_START: f32 = 20.0;
+const ROOM: u32 = 3;
+/// How much larger than the screens a picture is drawn when it follows the viewer.
+const SPARE: f64 = 1.12;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -35,10 +41,16 @@ struct Frame {
     used: [f32; 2],
     full_range: u32,
     bt601: u32,
+    eye: [f32; 3],
+    has_depth: u32,
+    home: [f32; 3],
+    _pad: f32,
+    slack: [f32; 4],
 }
 
 pub enum Source {
-    Image { view: ID3D11ShaderResourceView, size: (f64, f64) },
+    /// `depth` says how near each part is: white near, black far.
+    Image { view: ID3D11ShaderResourceView, size: (f64, f64), depth: Option<ID3D11ShaderResourceView> },
     Video(Video),
     Effect { index: u32, time: f32 },
 }
@@ -121,7 +133,13 @@ impl Gpu {
     pub fn open(&self, wallpaper: &Wallpaper) -> Result<Source> {
         match wallpaper {
             Wallpaper::Windows => Err(E_FAIL.into()),
-            Wallpaper::Image { path } => self.load_image(path),
+            Wallpaper::Image { path } => {
+                let (view, size) = self.load_image(path)?;
+                // "photo.jpg" with "photo.depth.png" beside it.
+                let depth = ["png", "jpg"].map(|e| path.with_extension(format!("depth.{e}")));
+                let depth = depth.iter().find(|d| d.exists()).and_then(|d| self.load_image(d).ok()).map(|d| d.0);
+                Ok(Source::Image { view, size, depth })
+            }
             Wallpaper::Video { path } => Ok(Source::Video(Video::open(&self.device, path)?)),
             Wallpaper::Effect { name } => Ok(Source::Effect {
                 index: EFFECTS.iter().position(|e| e == name).unwrap_or(0) as u32,
@@ -130,7 +148,7 @@ impl Gpu {
         }
     }
 
-    fn load_image(&self, path: &Path) -> Result<Source> {
+    fn load_image(&self, path: &Path) -> Result<(ID3D11ShaderResourceView, (f64, f64))> {
         unsafe {
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let file = HSTRING::from(path);
@@ -199,7 +217,7 @@ impl Gpu {
             self.device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
             let view = made(view)?;
             self.ctx.GenerateMips(&view);
-            Ok(Source::Image { view, size: (w as f64, h as f64) })
+            Ok((view, (w as f64, h as f64)))
         }
     }
 
@@ -209,18 +227,22 @@ impl Gpu {
         made(view)
     }
 
-    pub fn draw(&self, source: &Source, part: &Part, target: &ID3D11RenderTargetView) {
+    pub fn draw(&self, source: &Source, part: &Part, eye: Eye, target: &ID3D11RenderTargetView) {
         let mut frame = Frame {
             crop: f32s(part.crop),
             place: f32s(part.place),
             canvas: part.canvas,
             used: [1.0, 1.0],
+            eye,
+            home: [part.canvas[0] / 2.0, part.canvas[1] / 2.0, DISTANCE],
+            slack: [part.slack[0], part.slack[1], 0.0, 0.0],
             ..Default::default()
         };
         unsafe {
             let shader = match source {
-                Source::Image { view, .. } => {
-                    self.ctx.PSSetShaderResources(0, Some(&[Some(view.clone())]));
+                Source::Image { view, depth, .. } => {
+                    frame.has_depth = depth.is_some() as u32;
+                    self.ctx.PSSetShaderResources(0, Some(&[Some(view.clone()), depth.clone()]));
                     &self.ps_image
                 }
                 Source::Video(v) => {
@@ -262,6 +284,8 @@ pub struct Part {
     crop: Rect,
     place: Rect,
     canvas: [f32; 2],
+    /// Spare picture around all monitors, as a fraction of it, to move into when the point of view does.
+    slack: [f32; 2],
     /// Size it is drawn at.
     pub pixels: (u32, u32),
 }
@@ -275,10 +299,20 @@ impl Part {
             Source::Video(v) => (v.size.0 as f64, v.size.1 as f64),
             Source::Effect { .. } => (canvas.w, canvas.h),
         };
-        let crop = crop(canvas, m.mm, picture, config.framing);
+        let mut framing = config.framing;
+        if config.follow != Follow::Nothing {
+            // Keep a border out of sight on every side, for the picture to move into.
+            let k = 1.0 - 1.0 / SPARE;
+            framing = Framing { zoom: framing.zoom * SPARE, pan_x: framing.pan_x * (1.0 - k), pan_y: framing.pan_y * (1.0 - k) };
+        }
+        let whole = self::crop(canvas, canvas, picture, framing);
+        let slack = [whole.x.min(1.0 - whole.right()).max(0.0) as f32, whole.y.min(1.0 - whole.bottom()).max(0.0) as f32];
+        let crop = self::crop(canvas, m.mm, picture, framing);
         let full = (m.px.w as u32, m.px.h as u32);
         let pixels = match source {
             _ if !lean => full,
+            // Fine lines need every pixel; clouds don't.
+            Source::Effect { index: ROOM, .. } => full,
             Source::Effect { .. } => (full.0.div_ceil(2), full.1.div_ceil(2)),
             _ => (
                 full.0.min((crop.w * picture.0).ceil() as u32).max(1),
@@ -286,6 +320,6 @@ impl Part {
             ),
         };
         let place = Rect { x: m.mm.x - canvas.x, y: m.mm.y - canvas.y, ..m.mm };
-        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], pixels }
+        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], slack, pixels }
     }
 }

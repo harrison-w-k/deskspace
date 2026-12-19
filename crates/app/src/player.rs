@@ -8,6 +8,7 @@ use crate::{
     desktop,
     gpu::{EFFECT_START, Gpu, Part, Source},
     video::SECOND,
+    view::View,
 };
 use deskspace_core::{Config, placed_monitors};
 use std::{
@@ -55,6 +56,7 @@ pub fn run() -> Result<()> {
 
     let config = Config::load();
     let mons = placed_monitors(&config);
+    let mut view = View::new(&config, &mons);
     let gpu = Gpu::new()?;
     let mut source = gpu.open(&config.wallpaper)?;
     desktop::register_wall_class()?;
@@ -79,6 +81,7 @@ pub fn run() -> Result<()> {
         let on = moving.load(Relaxed);
         if on == 0 {
             zero = None;
+            view.rest();
             pump(None);
             continue;
         }
@@ -99,7 +102,10 @@ pub fn run() -> Result<()> {
                 *time = EFFECT_START + (frames * step) as f32 / SECOND as f32;
                 frames * step
             }
-            Source::Image { .. } => return Ok(()),
+            Source::Image { .. } => {
+                frames += 1;
+                frames * step
+            }
         };
         last = time;
         let now = Instant::now();
@@ -111,9 +117,12 @@ pub fn run() -> Result<()> {
             None if now - due > Duration::from_millis(250) => zero = None,
             None => {}
         }
+        let turned = view.update();
         for (i, s) in screens.iter_mut().enumerate() {
-            if on & (1 << i.min(7)) != 0 {
-                gpu.draw(&source, &s.part, &s.target);
+            let seen = on & (1 << i.min(7)) != 0;
+            // A picture only changes with the point of view.
+            if seen && (turned || !s.shown || !matches!(source, Source::Image { .. })) {
+                gpu.draw(&source, &s.part, view.eye(), &s.target);
                 unsafe {
                     s.chain.Present(0, DXGI_PRESENT(0)).ok()?;
                     if !s.shown {

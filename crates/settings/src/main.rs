@@ -6,7 +6,7 @@ mod system;
 
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, Rect, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{City, EFFECTS},
+    config::{City, EFFECTS, Follow},
     http, layout, monitor, placed_monitors, secret, startup,
 };
 use eframe::egui::{
@@ -284,7 +284,12 @@ impl Settings {
             }
         });
         let framed = matches!(self.config.wallpaper, Wallpaper::Image { .. } | Wallpaper::Video { .. });
-        let moving = matches!(self.config.wallpaper, Wallpaper::Video { .. } | Wallpaper::Effect { .. });
+        let follows = self.config.follow != Follow::Nothing;
+        let moving = match self.config.wallpaper {
+            Wallpaper::Windows => false,
+            Wallpaper::Image { .. } => follows,
+            Wallpaper::Video { .. } | Wallpaper::Effect { .. } => true,
+        };
         ui.separator();
         ui.add_enabled_ui(framed, |ui| {
             let f = &mut self.config.framing;
@@ -308,11 +313,49 @@ impl Settings {
                 }
             });
         });
+        ui.separator();
+        ui.add_enabled_ui(self.config.wallpaper != Wallpaper::Windows, |ui| self.point_of_view(ui));
         quiet(
             ui,
             "Animation stops on a screen with a maximized app, and everywhere on battery, where a still picture takes \
              over and the video's memory is given back.",
         );
+    }
+
+    fn point_of_view(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Depth follows");
+            for (follow, name) in [(Follow::Nothing, "Nothing"), (Follow::Mouse, "The mouse"), (Follow::Head, "My head")] {
+                ui.selectable_value(&mut self.config.follow, follow, name);
+            }
+        });
+        if self.config.follow == Follow::Nothing {
+            quiet(ui, "Follow something, and the screens look like windows into a space behind them.");
+            return;
+        }
+        ui.horizontal(|ui| {
+            let label = ui.label("Strength").id;
+            ui.add(Slider::new(&mut self.config.depth, 0.0..=3.0).max_decimals(1)).labelled_by(label);
+        });
+        if self.config.follow == Follow::Head {
+            let tracker = self.config.tracker_folder();
+            if !tracker.join(r"tracker\tracker.py").exists() || !tracker.join(r".venv\Scripts\python.exe").exists() {
+                ui.label(RichText::new(format!("The head tracker isn't in {}", tracker.display())).color(WARN));
+            }
+            ui.horizontal(|ui| {
+                ui.label("The camera is on");
+                let at = &mut self.config.camera_on;
+                let name = at.as_ref().and_then(|k| self.mons.iter().find(|m| m.key == *k));
+                let name = name.map_or("Main screen", |m| &m.name);
+                egui::ComboBox::from_id_salt("camera").selected_text(name).width(190.0).show_ui(ui, |ui| {
+                    ui.selectable_value(at, None, "Main screen");
+                    for m in &self.mons {
+                        ui.selectable_value(at, Some(m.key.clone()), &m.name);
+                    }
+                });
+            });
+            quiet(ui, "The camera is on only while the wallpaper can be seen, and its picture never leaves this PC.");
+        }
     }
 
     fn widgets(&mut self, ui: &mut Ui) {

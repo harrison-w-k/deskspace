@@ -8,7 +8,9 @@ use crate::{
 };
 use chrono::{Local, Timelike};
 use deskspace_core::{
-    Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind, config::Position, layout::Zone,
+    Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
+    config::{Follow, Position},
+     layout::Zone,
     placed_monitors, secret,
 };
 use std::{
@@ -272,7 +274,11 @@ impl App {
     }
 
     fn animated(&self) -> bool {
-        matches!(self.config.wallpaper, Wallpaper::Video { .. } | Wallpaper::Effect { .. })
+        match self.config.wallpaper {
+            Wallpaper::Windows => false,
+            Wallpaper::Image { .. } => self.config.follow != Follow::Nothing,
+            Wallpaper::Video { .. } | Wallpaper::Effect { .. } => true,
+        }
     }
 
     /// Starts over from the saved settings and the monitors connected now.
@@ -291,7 +297,9 @@ impl App {
             _ => None,
         };
         let screens: Vec<_> = self.mons.iter().map(|m| (&m.path, m.px, m.mm)).collect();
-        let still_of = format!("{:?} {:?} {file:?} {screens:?}", self.config.wallpaper, self.config.framing);
+        let follows = self.config.follow != Follow::Nothing;
+        let still_of =
+            format!("{:?} {:?} {follows} {file:?} {screens:?}", self.config.wallpaper, self.config.framing);
         let untouched = self.state.still_of.is_empty() && self.config.wallpaper == Wallpaper::Windows;
         if still_of != self.state.still_of && !untouched {
             if let Some(mut old) = self.still.take() {

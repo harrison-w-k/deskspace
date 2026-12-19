@@ -384,12 +384,12 @@ impl App {
         if let Some(next) = next_wallpaper(&turns.wallpapers, &self.config.wallpaper, random, usable) {
             self.state.turn = Some(next.clone());
             self.config.wallpaper = next;
+            let _ = self.state.save(); // before the still is drawn, by a program that reads it
             self.player_crashes = 0;
             self.stop_player();
             self.draw_still();
             self.decide();
         }
-        let _ = self.state.save();
     }
 
     /// Whether the wallpaper has been up long enough and somebody could see the change.
@@ -903,7 +903,7 @@ fn tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN, w!("Open DeskSpace"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, flags(goodnight, true), MENU_GOODNIGHT, w!("Goodnight\tCtrl+Alt+G"));
-        let _ = AppendMenuW(menu, flags(paused, animated), MENU_PAUSE, w!("Pause wallpaper"));
+        let _ = AppendMenuW(menu, flags(paused, animated || paused), MENU_PAUSE, w!("Pause wallpaper"));
         if turns {
             let _ = AppendMenuW(menu, MF_STRING, MENU_NEXT, w!("Next wallpaper"));
         }

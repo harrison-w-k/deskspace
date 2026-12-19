@@ -253,9 +253,10 @@ float3 room(float2 mm) {
     float3 wall = float3(0.012, 0.018, 0.035) + float3(0.10, 0.14, 0.24) * lit;
     float3 col = wall + lines * lerp(float3(0.10, 0.34, 0.75), float3(0.36, 0.16, 0.62), deep) * (0.25 + 0.75 * lit) * lerp(1, 0.55, deep);
 
-    [unroll] for (int i = 0; i < 5; i++) {
+    int count = 1 + int(8 * amount + 0.5);
+    [loop] for (int i = 0; i < count; i++) {
         float r = min(size.x, size.y) * (0.055 + 0.03 * hash(float2(i, 2.3)));
-        float3 c = float3(size.x * (0.14 + 0.18 * i), size.y * (0.5 + 0.24 * sin(time * (0.22 + 0.05 * i) + i * 2.1)),
+        float3 c = float3(size.x * (i < 5 ? 0.14 + 0.18 * i : 0.23 + 0.18 * (i - 5)), size.y * (0.5 + 0.24 * sin(time * (0.22 + 0.05 * i) + i * 2.1)),
                           -size.z * (0.12 + 0.75 * frac(i * 0.618 + 0.15)));
         float3 tint = 0.5 + 0.5 * cos(6.283 * (i * 0.17 + float3(0.95, 0.62, 0.45)));
         // A soft shadow on whichever wall is behind it, as if lit from the front.
@@ -321,7 +322,7 @@ float3 nebula(float2 mm) {
     // Newborn stars light it from inside.
     float2 heart = (mm + slide(1600) - float2(FOCUS.x, S * 0.38)) / S;
     float core = exp(-dot(heart, heart) * 9) * smoothstep(0.25, 0.8, body * 0.6 + veil * 0.7);
-    col += core * lerp(float3(0.85, 0.30, 0.42), float3(1, 0.66, 0.42), core) * 0.62;
+    col += core * lerp(float3(0.90, 0.20, 0.50), float3(1, 0.60, 0.50), core) * 0.85;
     col *= 1 - 0.80 * dark * (1 - 0.6 * core);
     float thin = 1 - 0.65 * gas;
     col += stars(mm + slide(2600), 5, 0.32) * thin * 0.6;
@@ -476,14 +477,16 @@ float3 lava(float2 mm) {
     float low = exp(steep * (1 + (p.y - S * 1.05) / (S * 0.07))), high = exp(steep * (1 - (p.y + S * 0.05) / (S * 0.06)));
     float sum = low + high;
     float2 n = float2(0, high - low) * 0.6;
-    int count = 8 + int(20 * amount);
+    int count = 8 + int(32 * amount);
     [loop] for (int i = 0; i < count; i++) {
         float2 r = hash2(float2(i, 3.5)), r2 = hash2(float2(i, 8.5));
         float t = time * (0.030 + 0.035 * r.x) + r.y * 6.283;
+        float up = abs(frac(t / 6.283) * 2 - 1); // there and back, lingering a little at the ends
+        up = lerp(up, up * up * (3 - 2 * up), 0.6);
         float size = S * (0.040 + 0.085 * r2.x * r2.x + 0.015 * r2.y);
-        float2 at = float2((frac(i * 0.618 + 0.21) * 1.1 - 0.05) * canvas.x + S * 0.05 * sin(t * 1.7 + r2.x * 9), S * (0.5 + 0.56 * sin(t + 0.5 * sin(t))));
+        float2 at = float2((frac(i * 0.618 + 0.21) * 1.1 - 0.05) * canvas.x + S * 0.05 * sin(t * 1.7 + r2.x * 9), S * (1.10 - 1.20 * up));
         // Stretched while it moves.
-        float2 d = (p - at) / (size * float2(1, 1.10 + 0.16 * cos(t * 2)));
+        float2 d = (p - at) / (size * float2(1, 1.24 - 1.1 * square(up - 0.5)));
         float w = exp(steep * (1 - dot(d, d)));
         sum += w;
         n += d * w;
@@ -591,7 +594,7 @@ float ground(float2 c) {
     float2 hill = wave(c * float2(0.0167, 0.0215) + bend.yx * float2(0.207, 0.143) + float2(0.095, 0.350));
     float y = 4.2 + dot(hill, 2.6) + clamp((c.y - 44) * 0.24, 0, 5); // and higher ones behind
     float2 d = abs(c - CABIN);
-    return floor(lerp(4, max(y, 0), smoothstep(5, 11, max(d.x, d.y))));
+    return floor(lerp(4.5, max(y, 0), smoothstep(5, 11, max(d.x, d.y))));
 }
 
 float3 sky(float3 dir) {
@@ -629,13 +632,26 @@ float3 blocks(float2 mm) {
     int what = 0; // 1 ground, 2 leaves, 3 trunk, 4 wall, 5 roof, 6 water
     float top = 0;
     float2 last = 0;
-    const int most = 64;
-    int i = 0;
-    [loop] for (; i < most; i++) {
+    const float most = 64; // columns looked at, about
+    [loop] for (int i = 0; i < 70 && dot(abs(dir.xz), t) < most; i++) {
         float out_at = min(next.x, next.y);
         float y0 = from.y + dir.y * t, y1 = from.y + dir.y * out_at;
         bool hills = cell.y > 44;
         if (dir.y > 0 && y0 > (hills ? 22.5 : 17.5)) break;
+        // One tree in some patches of 7 by 7.
+        float2 patch_at = floor(cell / 7), r = hash2(patch_at + 0.5);
+        float2 at = patch_at * 7 + 2 + floor(3 * frac(r * 61));
+        bool tree = r.x < 0.20 + 0.75 * amount && max(abs(at.x - CABIN.x) - 8, abs(at.y - CABIN.y) - 6) > 0 && at.y > 11;
+        // Straight on to the next patch, if there is nothing as high as the ray in this one.
+        float2 leave = ((patch_at + max(step_to, 0)) * 7 - from.xz) * step_to * each;
+        float gone = min(leave.x, leave.y);
+        [branch] if (!tree && !hills && min(y0, from.y + dir.y * gone) > 11) {
+            last = leave.x < leave.y ? float2(1, 0) : float2(0, 1);
+            cell = lerp(floor(from.xz + dir.xz * gone), patch_at * 7 + (step_to > 0 ? 7 : -1), last);
+            next = (step_to > 0 ? cell + 1 - from.xz : from.xz - cell) * each;
+            t = gone;
+            continue;
+        }
         float3 side = float3(-step_to.x * last.x, 0, -step_to.y * last.y);
         top = 0;
         [branch] if (hills || min(y0, y1) < 10) top = ground(cell); // it is never higher there
@@ -652,10 +668,8 @@ float3 blocks(float2 mm) {
             if (y0 >= r && y1 < r) { hit = (r - from.y) / dir.y; n = float3(0, 1, 0); what = 5; break; }
             if (home_here && y1 < r) { hit = t; n = side; what = y0 < 8 ? 4 : 5; break; }
         }
-        // One tree in some patches of 7 by 7.
-        float2 patch_at = floor(cell / 7), r = hash2(patch_at + 0.5);
-        float2 at = patch_at * 7 + 2 + floor(3 * frac(r * 61)), a = abs(cell - at);
-        [branch] if (max(a.x, a.y) < 3 && r.x < 0.20 + 0.75 * amount && max(abs(at.x - CABIN.x) - 8, abs(at.y - CABIN.y) - 6) > 0 && at.y > 11) {
+        float2 a = abs(cell - at);
+        [branch] if (tree && max(a.x, a.y) < 3) {
             float foot = ground(at);
             if (foot > WATER) {
                 float trunk = foot + 3 + floor(r.y * 3), ring = max(a.x, a.y);
@@ -676,7 +690,16 @@ float3 blocks(float2 mm) {
         next += each * last;
     }
     float3 haze = sky(normalize(float3(dir.x, 0.015, dir.z)));
-    if (hit < 0) return dir.y > 0 ? col : lerp(col, haze, 0.75);
+    float3 back = col;
+    // The sea goes on to the horizon, with the last light on it.
+    if (dir.y < 0) {
+        float away = (WATER - 0.15 - from.y) / dir.y, calm = 1 / (1 + away * 0.03);
+        float2 ripple = floor((from.xz + dir.xz * away) * 4) / 4;
+        float swell = (noise(ripple * 0.9 + time * 0.35) - 0.5) * calm;
+        back = sky(normalize(float3(dir.x + swell * 0.12, -dir.y * 0.55 + swell * 0.10, dir.z))) * (0.60 + 0.5 * swell) + float3(0.01, 0.03, 0.05);
+        back = lerp(back, haze, 0.85 * (1 - exp(-square(away / 260))));
+    }
+    if (hit < 0 || what == 6) return back;
 
     float3 p = from + dir * hit;
     float2 uv = n.y != 0 ? p.xz : n.x != 0 ? float2(p.z, -p.y) : float2(p.x, -p.y);
@@ -713,22 +736,19 @@ float3 blocks(float2 mm) {
             c = lerp(float3(0.07, 0.14, 0.045), float3(0.15, 0.25, 0.08), g);
     } else if (what == 5) {
         c = lerp(float3(0.115, 0.060, 0.045), float3(0.19, 0.105, 0.075), g);
-        if (hash(cell + 9.5) < 0.38) c = lerp(float3(0.07, 0.14, 0.045), float3(0.16, 0.26, 0.085), g); // moss
-    } else {
-        float2 ripple = floor(p.xz * 4) / 4;
-        float swell = noise(ripple * 0.9 + time * 0.35) - 0.5;
-        c = sky(normalize(float3(dir.x + swell * 0.12, abs(dir.y) + swell * 0.10, dir.z))) * 0.62 + float3(0.01, 0.03, 0.05);
+        // Moss, creeping up from the eaves.
+        if (noise(floor(uv * 8) * 0.35 + cell.y * 3.1) * 0.7 + 0.3 * hash(floor(uv * 8) + cell) < 0.60 - 0.07 * (p.y - 7))
+            c = lerp(float3(0.065, 0.125, 0.045), float3(0.13, 0.215, 0.075), g);
     }
-    if (what != 6) {
-        // The low sun from the left, behind; the sky from above.
-        float lit = n.y > 0 ? 0.50 : n.x < 0 ? 1.0 : n.z < 0 ? 0.20 : n.y < 0 ? 0.08 : 0.16;
-        c *= lit * float3(1.5, 0.92, 0.62) + float3(0.30, 0.36, 0.58);
-        // The cabin's windows light what is near them.
-        float3 lamp = float3(CABIN.x + 0.5, 5.5, CABIN.y - 3.5) - p;
-        c += c * float3(4.2, 2.1, 0.7) * saturate(0.55 + dot(n, normalize(lamp))) / (1 + dot(lamp, lamp) * 0.22);
-    }
+    // The low sun from the left, behind; the sky from above.
+    float lit = n.y > 0 ? 0.50 : n.x < 0 ? 1.0 : n.z < 0 ? 0.20 : n.y < 0 ? 0.08 : 0.16;
+    c *= lit * float3(1.5, 0.92, 0.62) + float3(0.30, 0.36, 0.58);
+    // The cabin's windows light what is near them.
+    float3 lamp = float3(CABIN.x + 0.5, 5.5, CABIN.y - 3.5) - p;
+    c += c * float3(4.2, 2.1, 0.7) * saturate(0.55 + dot(n, normalize(lamp))) / (1 + dot(lamp, lamp) * 0.22);
     c = lerp(c, float3(1, 0.66, 0.24), glow);
-    return lerp(c, lerp(col, haze, 0.75), max(1 - exp(-square(hit / 48)), smoothstep(most * 0.62, most - 3, i)));
+    c = lerp(c, haze, 1 - exp(-square(hit / 48)));
+    return lerp(c, back, smoothstep(most * 0.62, most - 3, dot(abs(dir.xz), hit))); // as far as is looked
 }
 
 // The three colours asked for, instead of the effect's own: dark to bright, by how bright it would have been.

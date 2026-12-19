@@ -9,7 +9,7 @@ use crate::{
     weather::Weather,
 };
 use chrono::{DateTime, Local};
-use deskspace_core::{Config, Monitor, WidgetKind, config::{Ink, Phone, Style as Look, Weight}, place::full_size};
+use deskspace_core::{Config, Monitor, WidgetKind, config::{Ink, Phone, Style as Look, Weight}, place::{self, full_size}};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
@@ -50,8 +50,8 @@ const PORT_TAKEN: &str = "Another app uses its port";
 type Box4 = (f32, f32, f32, f32);
 
 /// Width and height at 100% scaling, for what it shows now.
-pub fn size(kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
-    let (w, h) = full_size(kind, m);
+pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
+    let (w, h) = full_size(config, kind, m);
     let h = match kind {
         WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
         WidgetKind::Vitals if data.vitals.is_none() => 52.0,
@@ -255,7 +255,7 @@ impl Painter {
         scene: &Scene,
         show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
     ) -> Result<()> {
-        let ((w, h), scale) = (size(kind, scene.data, m), m.scale);
+        let ((w, h), scale) = (size(scene.config, kind, scene.data, m), place::scale(scene.config, kind, m));
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         // Blocky widgets are drawn small, then every pixel becomes a square.
         let block = if self.blocky { (scale.round() as i32).max(1) } else { 1 };
@@ -411,6 +411,7 @@ impl Painter {
                     }
                 }
             },
+            WidgetKind::Month | WidgetKind::Note | WidgetKind::Countdown | WidgetKind::World => self.note(kind.label(), "Soon", w)?,
             WidgetKind::Goodnight => {}
         }
         Ok(())

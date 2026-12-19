@@ -491,7 +491,7 @@ impl Settings {
         let (area, _) = ui.allocate_exact_size(vec2(m.px.w as f32, m.px.h as f32) * k, Sense::hover());
         let paint = ui.painter_at(area);
         paint.rect(area, 6.0, ui.visuals().extreme_bg_color, Stroke::new(1.0, Color32::from_rgb(90, 98, 120)), StrokeKind::Inside);
-        let mut here: Vec<_> = place::widgets(&self.config, &self.mons, place::full_size)
+        let mut here: Vec<_> = place::widgets(&self.config, &self.mons, |kind, m| place::full_size(&self.config, kind, m))
             .into_iter()
             .filter(|(_, on, _)| *on == self.picked)
             .map(|(kind, _, at)| {
@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!((p.monitor.as_str(), p.assigned.as_deref()), ("main", Some("main")));
         assert!((p.x - (1676.0 / 2000.0 - 240.0 / 600.0)).abs() < 0.01, "{p:?}");
         assert!((p.y - (24.0 / 1000.0 + 100.0 / 300.0)).abs() < 0.01, "{p:?}");
-        assert_eq!(place::widgets(&s.config, &s.mons, place::full_size)[0].2.x, (p.x * 2000.0) as i32);
+        assert_eq!(place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m))[0].2.x, (p.x * 2000.0) as i32);
     }
 
     #[test]

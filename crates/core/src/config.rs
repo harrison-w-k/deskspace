@@ -1,6 +1,10 @@
 use crate::layout::{Angle, Framing, Rect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::{collections::BTreeMap, fs, io, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::PathBuf,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -16,7 +20,43 @@ pub enum Wallpaper {
 }
 
 /// Built-in effects, in the order the shader numbers them.
-pub const EFFECTS: [&str; 4] = ["Aurora", "Starfield", "Rain", "Room"];
+pub const EFFECTS: [&str; 12] = [
+    "Aurora", "Starfield", "Rain", "Room", "Waves", "Nebula", "Fireflies", "Snow", "Lava", "Sunset grid", "Blocks", "Silk",
+];
+
+/// How a built-in effect is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectLook {
+    /// 0 stands still, 1 is as designed, up to 3.
+    pub speed: f32,
+    /// How much there is of it, 0 to 1. 0.5 is as designed.
+    pub amount: f32,
+    /// Dark, middle and bright (None: the effect's own colours).
+    pub colors: Option<[[u8; 3]; 3]>,
+}
+
+impl Default for EffectLook {
+    fn default() -> Self {
+        Self { speed: 1.0, amount: 0.5, colors: None }
+    }
+}
+
+/// Wallpapers that take turns.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rotation {
+    pub on: bool,
+    pub wallpapers: Vec<Wallpaper>,
+    pub minutes: u32,
+    pub shuffle: bool,
+}
+
+impl Default for Rotation {
+    fn default() -> Self {
+        Self { on: false, wallpapers: vec![], minutes: 30, shuffle: false }
+    }
+}
 
 /// What the wallpaper's point of view follows, so that it looks like space behind the screens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,11 +80,15 @@ pub enum WidgetKind {
     Vitals,
     Phone,
     Calendar,
+    Month,
+    Note,
+    Countdown,
+    World,
     Goodnight,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 10] = [
+    pub const ALL: [WidgetKind; 14] = [
         Self::Clock,
         Self::Date,
         Self::Media,
@@ -54,6 +98,10 @@ impl WidgetKind {
         Self::Vitals,
         Self::Phone,
         Self::Calendar,
+        Self::Month,
+        Self::Note,
+        Self::Countdown,
+        Self::World,
         Self::Goodnight,
     ];
 
@@ -68,6 +116,10 @@ impl WidgetKind {
             Self::Vitals => "System vitals",
             Self::Phone => "iPhone battery",
             Self::Calendar => "Google Calendar",
+            Self::Month => "Month",
+            Self::Note => "Note",
+            Self::Countdown => "Countdown",
+            Self::World => "World clocks",
             Self::Goodnight => "Goodnight button",
         }
     }
@@ -114,7 +166,7 @@ impl Look {
 }
 
 /// How the widgets' text looks.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
     /// Font family (None: the one Windows uses).
@@ -124,6 +176,149 @@ pub struct Style {
     pub ink: Ink,
     /// Everything in large square pixels.
     pub blocky: bool,
+    /// Bars, the sound line and other highlights.
+    pub tone: Tone,
+    pub card: Card,
+    /// How solid the card is, 0 to 1.
+    pub card_alpha: f32,
+    /// Corner radius of cards, at 100% scaling.
+    pub corners: f32,
+    /// Strength of the shadow that keeps text readable, 0 to 1.
+    pub shadow: f32,
+    /// Of whole widgets, 0.2 to 1.
+    pub opacity: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            font: None,
+            weight: Weight::Mixed,
+            capitals: false,
+            ink: Ink::White,
+            blocky: false,
+            tone: Tone::Windows,
+            card: Card::None,
+            card_alpha: 0.35,
+            corners: 14.0,
+            shadow: 0.5,
+            opacity: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    /// The accent colour of Windows.
+    #[default]
+    Windows,
+    /// The most striking colour of the wallpaper.
+    Wallpaper,
+    Own([u8; 3]),
+}
+
+/// What is behind a widget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Card {
+    #[default]
+    None,
+    Dark,
+    Light,
+    /// In the highlight colour.
+    Tinted,
+    Outline,
+}
+
+/// The audio visualizer.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    pub shape: Shape,
+    /// Part of the screen's width, 0.15 to 1.
+    pub width: f32,
+    /// At 100% scaling, 60 to 300.
+    pub height: f32,
+    /// 0 is smooth waves, 1 is nervous.
+    pub jitter: f32,
+    /// Of the line, or of each bar, 1 to 8.
+    pub thickness: f32,
+    pub glow: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self { shape: Shape::Line, width: 0.6, height: 140.0, jitter: 0.6, thickness: 2.5, glow: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    #[default]
+    Line,
+    /// Several lines, one behind the other.
+    Ribbons,
+    Bars,
+    Dots,
+    /// Filled from the middle out.
+    Wave,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    #[default]
+    Digital,
+    /// Hours above minutes, very large.
+    Stacked,
+    /// With hands.
+    Analog,
+    /// "Twenty past four".
+    Words,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vital {
+    Processor,
+    Graphics,
+    Memory,
+    Disk,
+    Network,
+    Battery,
+}
+
+impl Vital {
+    pub const ALL: [Vital; 6] =
+        [Self::Processor, Self::Graphics, Self::Memory, Self::Disk, Self::Network, Self::Battery];
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Countdown {
+    pub name: String,
+    /// "2027-01-31".
+    pub date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldClock {
+    pub name: String,
+    /// "Asia/Seoul".
+    pub zone: String,
+}
+
+/// A whole look, kept under a name.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    pub style: Style,
+    pub sound: Sound,
+    pub face: Face,
+    /// None leaves the wallpaper alone.
+    pub wallpaper: Option<Wallpaper>,
+    pub effects: BTreeMap<String, EffectLook>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -167,6 +362,12 @@ pub struct Config {
     /// Monitor -> how its wallpaper is adjusted.
     pub colors: BTreeMap<String, Look>,
     pub fps: u32,
+    /// Effect -> how it is drawn.
+    pub effects: BTreeMap<String, EffectLook>,
+    /// When on, its wallpapers take turns instead of `wallpaper`.
+    pub rotation: Rotation,
+    /// From and to, in minutes after midnight, for goodnight to turn on and off by itself.
+    pub goodnight_hours: Option<(u16, u16)>,
     pub follow: Follow,
     /// How strongly: 1 is what a real window would do.
     pub depth: f64,
@@ -178,7 +379,21 @@ pub struct Config {
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
     /// Where widgets were put, if not left in the column.
     pub places: BTreeMap<WidgetKind, Position>,
+    /// Widget -> how large, 0.5 to 2.5 (missing: 1).
+    pub sizes: BTreeMap<WidgetKind, f32>,
     pub style: Style,
+    pub sound: Sound,
+    pub face: Face,
+    pub clock_seconds: bool,
+    /// Show the next days under the weather.
+    pub forecast: bool,
+    /// Rows of the system widget.
+    pub vitals: BTreeSet<Vital>,
+    pub note: String,
+    pub countdown: Option<Countdown>,
+    pub world: Vec<WorldClock>,
+    /// Looks saved by name.
+    pub themes: BTreeMap<String, Theme>,
     pub city: Option<City>,
     pub fahrenheit: bool,
     pub clock_24h: bool,
@@ -187,6 +402,17 @@ pub struct Config {
     /// What the phone must know to report its battery (None: not set up).
     pub phone: Option<String>,
 }
+
+/// Shown until something else is chosen.
+const FIRST: [WidgetKind; 7] = [
+    WidgetKind::Clock,
+    WidgetKind::Date,
+    WidgetKind::Media,
+    WidgetKind::Visualizer,
+    WidgetKind::Weather,
+    WidgetKind::Vitals,
+    WidgetKind::Goodnight,
+];
 
 impl Default for Config {
     fn default() -> Self {
@@ -198,13 +424,26 @@ impl Default for Config {
             framing: Framing::default(),
             colors: BTreeMap::new(),
             fps: 30,
+            effects: BTreeMap::new(),
+            rotation: Rotation::default(),
+            goodnight_hours: None,
             follow: Follow::Nothing,
             depth: 1.0,
             camera_on: None,
             tracker: None,
-            widgets: WidgetKind::ALL.into_iter().map(|k| (k, None)).collect(),
+            widgets: FIRST.into_iter().map(|k| (k, None)).collect(),
             places: BTreeMap::new(),
+            sizes: BTreeMap::new(),
             style: Style::default(),
+            sound: Sound::default(),
+            face: Face::Digital,
+            clock_seconds: false,
+            forecast: false,
+            vitals: [Vital::Processor, Vital::Graphics, Vital::Memory].into(),
+            note: String::new(),
+            countdown: None,
+            world: vec![],
+            themes: BTreeMap::new(),
             city: None,
             fahrenheit: true,
             clock_24h: false,
@@ -246,6 +485,10 @@ pub struct State {
     pub still_of: String,
     /// Kept, because the phone may not report again for hours after a restart.
     pub phone: Option<Phone>,
+    /// The wallpaper whose turn it is.
+    pub turn: Option<Wallpaper>,
+    /// Kept, so a restart in the night doesn't light up the room.
+    pub goodnight: bool,
 }
 
 pub fn dir() -> PathBuf {
@@ -278,7 +521,20 @@ impl Config {
             // It was a small box then, and is much wider now.
             c.places.remove(&WidgetKind::Visualizer);
         }
+        // Edited by hand or by a later version, so nothing here is trusted to be in range.
+        c.sizes.values_mut().for_each(|s| *s = if s.is_finite() { s.clamp(0.5, 2.5) } else { 1.0 });
+        let s = &mut c.sound;
+        (s.width, s.height) = (s.width.clamp(0.15, 1.0), s.height.clamp(60.0, 300.0));
+        (s.jitter, s.thickness) = (s.jitter.clamp(0.0, 1.0), s.thickness.clamp(1.0, 8.0));
         c
+    }
+    /// The wallpaper to show now: the one whose turn it is, or the chosen one.
+    pub fn showing<'a>(&'a self, state: &'a State) -> &'a Wallpaper {
+        let turns = &self.rotation;
+        if !turns.on || turns.wallpapers.is_empty() {
+            return &self.wallpaper;
+        }
+        state.turn.as_ref().filter(|w| turns.wallpapers.contains(w)).unwrap_or(&turns.wallpapers[0])
     }
     pub fn save(&self) -> io::Result<()> {
         save("config.json", self)
@@ -330,5 +586,19 @@ mod tests {
         let text = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), c);
         assert_eq!(serde_json::from_str::<Config>("{}").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn wallpapers_take_turns_only_while_that_is_on() {
+        let effect = |n: &str| Wallpaper::Effect { name: n.into() };
+        let mut c = Config { wallpaper: effect("Rain"), ..Default::default() };
+        let mut state = State { turn: Some(effect("Snow")), ..Default::default() };
+        assert_eq!(c.showing(&state), &effect("Rain"));
+        c.rotation = Rotation { on: true, wallpapers: vec![effect("Lava"), effect("Snow")], ..Default::default() };
+        assert_eq!(c.showing(&state), &effect("Snow"));
+        state.turn = Some(effect("gone from the list"));
+        assert_eq!(c.showing(&state), &effect("Lava"));
+        c.rotation.wallpapers.clear();
+        assert_eq!(c.showing(&state), &effect("Rain"));
     }
 }

@@ -183,6 +183,7 @@ pub fn run() -> Result<()> {
             hwnd,
             config: Config::load(),
             data: Data { phone: state.phone, ..Default::default() },
+            goodnight: state.goodnight,
             state,
             mons: vec![],
             cursor: None,
@@ -194,7 +195,6 @@ pub fn run() -> Result<()> {
             all_covered_since: None,
             anchor: None,
             black: vec![],
-            goodnight: false,
             paused: false,
             locked: false,
             display_off: false,
@@ -475,6 +475,8 @@ impl App {
 
     fn set_goodnight(&mut self, on: bool) {
         self.goodnight = on;
+        self.state.goodnight = on;
+        let _ = self.state.save();
         if on {
             self.blacken();
         } else {
@@ -567,7 +569,7 @@ impl App {
 
     /// Each widget, its monitor and its place.
     fn places(&self) -> Vec<(WidgetKind, usize, Px)> {
-        place::widgets(&self.config, &self.mons, |kind, m| widgets::size(kind, &self.data, m))
+        place::widgets(&self.config, &self.mons, |kind, m| widgets::size(&self.config, kind, &self.data, m))
     }
 
     fn place_widgets(&self) {
@@ -699,7 +701,7 @@ impl App {
 
     fn read_media(&self) {
         let Some(w) = self.widgets.iter().find(|w| w.kind == WidgetKind::Media) else { return };
-        let (post, size) = (self.post(), (COVER * self.mons[w.monitor].scale) as u32);
+        let (post, size) = (self.post(), (COVER * place::scale(&self.config, w.kind, &self.mons[w.monitor])) as u32);
         background(move || post.news(News::Media(media::read(size))));
     }
 
@@ -719,7 +721,7 @@ impl App {
 
     fn clicked(&mut self, hwnd: HWND, at: LPARAM) {
         let Some(w) = self.widgets.iter().find(|w| w.hwnd == hwnd) else { return };
-        let scale = self.mons[w.monitor].scale;
+        let scale = place::scale(&self.config, w.kind, &self.mons[w.monitor]);
         let (x, y) = ((at.0 & 0xFFFF) as f32 / scale, (at.0 >> 16 & 0xFFFF) as f32 / scale);
         match w.kind {
             WidgetKind::Goodnight => self.set_goodnight(!self.goodnight),

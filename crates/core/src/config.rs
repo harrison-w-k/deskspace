@@ -487,6 +487,8 @@ pub struct State {
     pub phone: Option<Phone>,
     /// The wallpaper whose turn it is.
     pub turn: Option<Wallpaper>,
+    /// Since when, in seconds since 1970.
+    pub turned: i64,
     /// Kept, so a restart in the night doesn't light up the room.
     pub goodnight: bool,
 }

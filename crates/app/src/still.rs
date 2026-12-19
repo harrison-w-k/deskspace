@@ -2,10 +2,10 @@
 //! the normal desktop wallpaper, then exits. Nothing stays in memory for it.
 
 use crate::{
-    gpu::{Gpu, Part, Source, made},
+    gpu::{EFFECT_START, Gpu, Part, Source, made},
     view,
 };
-use deskspace_core::{Config, Monitor, Wallpaper, config, placed_monitors};
+use deskspace_core::{Config, Monitor, State, Wallpaper, config, placed_monitors};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -51,7 +51,8 @@ fn keep(path: String) -> String {
 }
 
 pub fn run() -> Result<()> {
-    let config = Config::load();
+    let mut config = Config::load();
+    config.wallpaper = config.showing(&State::load()).clone();
     let mons = placed_monitors(&config);
     let folder = config::dir().join("stills");
     let backup = config::dir().join("original.json");
@@ -88,7 +89,7 @@ pub fn run() -> Result<()> {
     fs::write(&backup, serde_json::to_vec_pretty(&original).unwrap_or_default())?;
 
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let files = render(&config, &mons, &folder, &stamp.to_string())?;
+    let files = render(&config, &mons, &folder, &stamp.to_string(), EFFECT_START)?;
     unsafe {
         desktop.SetPosition(DWPOS_FILL)?;
         for (m, file) in mons.iter().zip(&files) {
@@ -104,12 +105,14 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-/// Draws every monitor's part into `folder`, one PNG each, in the order of `mons`.
-pub fn render(config: &Config, mons: &[Monitor], folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
+/// Draws every monitor's part into `folder`, one PNG each, in the order of `mons`. `at` is the second of an effect.
+pub fn render(config: &Config, mons: &[Monitor], folder: &Path, name: &str, at: f32) -> Result<Vec<PathBuf>> {
     let gpu = Gpu::new()?;
     let mut source = gpu.open(config, mons)?;
-    if let Source::Video(v) = &mut source {
-        v.next(|_| true)?;
+    match &mut source {
+        Source::Video(v) => drop(v.next(|_| true)?),
+        Source::Effect { time, .. } => *time = at,
+        _ => {}
     }
     mons.iter()
         .enumerate()
@@ -182,7 +185,8 @@ mod tests {
 
     /// Renders a three-screen desk without needing the screens. Needs a GPU, so it only runs on request:
     /// `DESKSPACE_OUT=folder cargo test -p deskspace desk -- --ignored`
-    /// `DESKSPACE_FILE` picks a video, image, effect or scene instead of Aurora; `DESKSPACE_ONE` draws one screen.
+    /// `DESKSPACE_FILE` picks a video, image, effect or scene instead of Aurora; `DESKSPACE_ONE` draws one screen,
+    /// and `DESKSPACE_AT` is the second of the effect.
     #[test]
     #[ignore]
     fn desk() {
@@ -198,7 +202,7 @@ mod tests {
             path: String::new(),
             px: Px { x: px.0, y: px.1, w: px.2, h: px.3 },
             mm: Rect { x: mm.0, y: mm.1, w: mm.2, h: mm.3 },
-            primary: false,
+            primary: key == "laptop",
             scale: 1.0,
             angle: config.angles.get(key).copied().unwrap_or_default(),
         };
@@ -215,8 +219,9 @@ mod tests {
             Ok(f) => Wallpaper::Image { path: f.into() },
             Err(_) => Wallpaper::Effect { name: "Aurora".into() },
         };
+        let at = std::env::var("DESKSPACE_AT").map_or(EFFECT_START, |t| t.parse().unwrap());
         let out = PathBuf::from(std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT"));
-        let files = render(&Config { wallpaper, ..config }, mons, &out, "desk").unwrap();
+        let files = render(&Config { wallpaper, ..config }, mons, &out, "desk", at).unwrap();
         assert!(files.iter().all(|f| f.metadata().unwrap().len() > 1000));
     }
 

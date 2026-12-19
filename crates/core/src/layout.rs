@@ -147,6 +147,86 @@ pub fn bounds(rects: impl IntoIterator<Item = Rect>) -> Rect {
         .unwrap_or_default()
 }
 
+/// How a monitor is turned around its middle, in degrees. All 0: flat, facing straight ahead.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Angle {
+    /// Above 0 its right edge is nearer to you, below 0 its left edge.
+    pub turn: f64,
+    /// Above 0 its top leans away from you, like a laptop's.
+    pub tilt: f64,
+    /// Clockwise, as you see it.
+    pub lean: f64,
+}
+
+/// Rows of a matrix for (x, y, 1). Divide by the third result.
+pub type Glass = [[f64; 3]; 3];
+
+/// A usual distance from eyes to screen, in mm.
+pub const DISTANCE: f64 = 600.0;
+
+/// Which point of the flat wall at `place` is seen through a point of the monitor there, from `eye`.
+/// Both points are parts (0..1) of the monitor's width and height. Places are in mm, z towards the viewer.
+pub fn glass(place: Rect, angle: Angle, eye: [f64; 3]) -> Glass {
+    if angle == Angle::default() {
+        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    }
+    let [turn, tilt, lean] = [angle.turn, angle.tilt, angle.lean].map(|a| a.to_radians().sin_cos());
+    let turned = |x: f64, y: f64| {
+        let (x, y) = (x * lean.1 - y * lean.0, x * lean.0 + y * lean.1);
+        let (y, z) = (y * tilt.1, y * tilt.0);
+        [x * turn.1 - z * turn.0, y, x * turn.0 + z * turn.1]
+    };
+    let (right, down) = (turned(place.w, 0.0), turned(0.0, place.h));
+    // Its top left corner, seen from the eye.
+    let from = |i: usize, middle: f64| middle - (right[i] + down[i]) / 2.0;
+    let corner = [from(0, place.x + place.w / 2.0 - eye[0]), from(1, place.y + place.h / 2.0 - eye[1]), from(2, 0.0)];
+    // An eye closer than the nearest corner would see it inside out.
+    let away = eye[2].max((right[2].abs() + down[2].abs()) / 2.0 + 50.0);
+    let depth = [-right[2] / away, -down[2] / away, 1.0 - corner[2] / away];
+    let row = |i: usize, start: f64, size: f64| {
+        let flat = [right[i], down[i], corner[i]];
+        std::array::from_fn(|k| (flat[k] + (eye[i] - start) * depth[k]) / size)
+    };
+    [row(0, place.x, place.w), row(1, place.y, place.h), depth]
+}
+
+pub fn through(g: &Glass, p: [f64; 2]) -> [f64; 2] {
+    let [x, y, w] = g.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
+    [x / w, y / w]
+}
+
+/// From a point of the flat wall back to the monitor's own.
+pub fn inverse(g: &Glass) -> Glass {
+    let minor = |r: usize, c: usize| {
+        let (a, b, x, y) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
+        g[a][x] * g[b][y] - g[a][y] * g[b][x]
+    };
+    let whole: f64 = (0..3).map(|c| g[0][c] * minor(0, c)).sum();
+    std::array::from_fn(|r| std::array::from_fn(|c| minor(c, r) / whole))
+}
+
+/// The part of the flat wall all monitors together show to someone in front of its middle.
+pub fn canvas(mons: &[Monitor]) -> Rect {
+    let mut all = bounds(mons.iter().map(|m| m.mm));
+    if mons.iter().all(|m| m.angle == Angle::default()) {
+        return all;
+    }
+    // What is seen depends on where the middle is, and that on what is seen. It settles quickly.
+    for _ in 0..8 {
+        let eye = [all.x + all.w / 2.0, all.y + all.h / 2.0, DISTANCE];
+        let seen = mons.iter().flat_map(|m| {
+            let g = glass(m.mm, m.angle, eye);
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(|p| {
+                let [x, y] = through(&g, p);
+                Rect { x: m.mm.x + x * m.mm.w, y: m.mm.y + y * m.mm.h, w: 0.0, h: 0.0 }
+            })
+        });
+        all = bounds(mons.iter().map(|m| m.mm).chain(seen));
+    }
+    all
+}
+
 /// The part of the picture (0..1 of its width and height) one monitor shows.
 pub fn crop(canvas: Rect, monitor: Rect, picture: (f64, f64), framing: Framing) -> Rect {
     let mm_per_px = (canvas.w / picture.0).max(canvas.h / picture.1) * framing.zoom.max(1.0);
@@ -310,6 +390,7 @@ mod tests {
             mm: Rect { x: 0.0, y: 0.0, w, h },
             primary,
             scale: 1.0,
+            angle: Angle::default(),
         };
         let mut m = [
             mon((-1080, 0, 1080, 1920), 299.0, 531.0, false),
@@ -338,6 +419,60 @@ mod tests {
             // The gap between screens hides exactly that much picture.
             let hidden = (crops[2].1.y - crops[1].1.bottom()) * pic.1 * scale;
             assert!((hidden - 40.0).abs() < 1e-6, "{hidden}");
+        }
+    }
+
+    #[test]
+    fn angled_screens_show_what_is_really_behind_them() {
+        let close = |a: [f64; 2], b: [f64; 2]| {
+            assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{a:?} {b:?}")
+        };
+        let place = Rect { x: 100.0, y: 50.0, w: 400.0, h: 200.0 };
+        let ahead = [300.0, 150.0, 600.0];
+        let see = |angle, p| through(&glass(place, angle, ahead), p);
+        let flat = Angle::default();
+        close(see(flat, [0.2, 0.9]), [0.2, 0.9]);
+        // Turned 30 degrees: the right edge is 200 cos 30 across and 200 sin 30 = 100 nearer.
+        let across = 200.0 * 30f64.to_radians().cos();
+        let turned = Angle { turn: 30.0, ..flat };
+        close(see(turned, [1.0, 0.5]), [0.5 + across * 600.0 / 500.0 / 400.0, 0.5]);
+        close(see(turned, [0.0, 0.5]), [0.5 - across * 600.0 / 700.0 / 400.0, 0.5]);
+        // Tilted back: the top is further away, so it covers less.
+        let top = 100.0 * 30f64.to_radians().cos() * 600.0 / 650.0;
+        close(see(Angle { tilt: 30.0, ..flat }, [0.5, 0.0]), [0.5, 0.5 - top / 200.0]);
+        // Leaning clockwise: the middle of the right edge drops.
+        close(see(Angle { lean: 90.0, ..flat }, [1.0, 0.5]), [0.5, 0.5 + 200.0 / 200.0]);
+
+        let g = glass(place, Angle { turn: -25.0, tilt: 15.0, lean: 5.0 }, [-80.0, 300.0, 500.0]);
+        let back = inverse(&g);
+        close(through(&back, through(&g, [0.1, 0.8])), [0.1, 0.8]);
+        assert!(back[2][0] * 0.5 + back[2][1] * 0.5 + back[2][2] > 0.0);
+    }
+
+    #[test]
+    fn the_canvas_holds_everything_angled_screens_show() {
+        let mon = |x, w, turn| Monitor {
+            key: String::new(),
+            name: String::new(),
+            path: String::new(),
+            px: Px::default(),
+            mm: Rect { x, y: 0.0, w, h: 300.0 },
+            primary: false,
+            scale: 1.0,
+            angle: Angle { turn, ..Default::default() },
+        };
+        let flat = [mon(0.0, 500.0, 0.0), mon(500.0, 500.0, 0.0)];
+        assert_eq!(canvas(&flat), Rect { x: 0.0, y: 0.0, w: 1000.0, h: 300.0 });
+        let mons = [mon(0.0, 500.0, -40.0), mon(500.0, 500.0, 20.0)];
+        let all = canvas(&mons);
+        let eye = [all.x + all.w / 2.0, all.y + all.h / 2.0, DISTANCE];
+        for m in &mons {
+            let g = glass(m.mm, m.angle, eye);
+            for p in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+                let [x, y] = through(&g, p);
+                let (x, y) = (m.mm.x + x * m.mm.w, m.mm.y + y * m.mm.h);
+                assert!(x > all.x - 0.5 && x < all.right() + 0.5 && y > all.y - 0.5 && y < all.bottom() + 0.5);
+            }
         }
     }
 }

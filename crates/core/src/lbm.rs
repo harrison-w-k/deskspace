@@ -94,6 +94,7 @@ mod tests {
             mm: Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 },
             primary: false,
             scale: 1.0,
+            angle: Default::default(),
         };
         let mons = [
             mon("SDC41A3_00_07E7_08", 2560, 1600),

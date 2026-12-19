@@ -1,0 +1,95 @@
+//! Where widgets go. Shared, so the settings window shows exactly what the desktop does.
+
+use crate::{Config, Monitor, Px, WidgetKind, config::Position};
+
+/// Width and height at 100% scaling, when it has everything to show.
+pub fn full_size(kind: WidgetKind, m: &Monitor) -> (f32, f32) {
+    match kind {
+        WidgetKind::Clock => (300.0, 92.0),
+        WidgetKind::Date => (300.0, 52.0),
+        WidgetKind::Weather => (300.0, 84.0),
+        WidgetKind::Media => (300.0, 88.0),
+        // From one side of the screen to the other.
+        WidgetKind::Visualizer => (m.px.w as f32 / m.scale, 140.0),
+        WidgetKind::Claude => (300.0, 124.0),
+        WidgetKind::Phone => (300.0, 70.0),
+        WidgetKind::Calendar => (300.0, 240.0),
+        WidgetKind::Goodnight => (52.0, 52.0),
+    }
+}
+
+/// Where it was put, unless another monitor has been chosen for it since.
+pub fn chosen(config: &Config, kind: WidgetKind) -> Option<&Position> {
+    let assigned = config.widgets.get(&kind)?;
+    config.places.get(&kind).filter(|p| p.assigned == *assigned)
+}
+
+/// Each shown widget, the monitor it is on and its place there, in pixels: where it was put, or in a column
+/// down the right side.
+pub fn widgets(
+    config: &Config,
+    mons: &[Monitor],
+    size: impl Fn(WidgetKind, &Monitor) -> (f32, f32),
+) -> Vec<(WidgetKind, usize, Px)> {
+    if mons.is_empty() {
+        return vec![];
+    }
+    let primary = mons.iter().position(|m| m.primary).unwrap_or(0);
+    let find = |key: &String| mons.iter().position(|m| m.key == *key);
+    let mut column = vec![24.0f32; mons.len()];
+    let place = |(&kind, assigned): (&WidgetKind, &Option<String>)| {
+        let put = chosen(config, kind).and_then(|p| Some((find(&p.monitor)?, p)));
+        let on = put.map(|p| p.0).or_else(|| assigned.as_ref().and_then(find)).unwrap_or(primary);
+        let m = &mons[on];
+        let (dw, dh) = size(kind, m);
+        let (w, h) = ((dw * m.scale).round() as i32, (dh * m.scale).round() as i32);
+        let (x, y) = match put {
+            Some((_, p)) => (m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32),
+            // Below the column, clear of the taskbar.
+            None if kind == WidgetKind::Visualizer => (m.px.x, m.px.y + m.px.h * 9 / 10 - h),
+            None => {
+                let y = column[on];
+                column[on] += dh + 12.0;
+                (m.px.right() - w - (24.0 * m.scale) as i32, m.px.y + (y * m.scale) as i32)
+            }
+        };
+        let x = x.clamp(m.px.x, (m.px.right() - w).max(m.px.x));
+        let y = y.clamp(m.px.y, (m.px.bottom() - h).max(m.px.y));
+        (kind, on, Px { x, y, w, h })
+    };
+    config.widgets.iter().map(place).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Rect;
+
+    #[test]
+    fn a_place_holds_until_another_monitor_is_chosen() {
+        let mon = |key: &str, x, primary| Monitor {
+            key: key.into(),
+            name: String::new(),
+            path: String::new(),
+            px: Px { x, y: 0, w: 2000, h: 1000 },
+            mm: Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 },
+            primary,
+            scale: 2.0,
+            angle: Default::default(),
+        };
+        let mons = [mon("a", 0, true), mon("b", 2000, false)];
+        let put = Position { assigned: None, monitor: "b".into(), x: 0.5, y: 0.99 };
+        let mut c = Config {
+            widgets: [(WidgetKind::Clock, None), (WidgetKind::Visualizer, None)].into(),
+            places: [(WidgetKind::Clock, put)].into(),
+            ..Default::default()
+        };
+        let at = |c: &Config| widgets(c, &mons, full_size);
+        // Kept whole on its screen, though its place is nearly at the bottom.
+        assert_eq!(at(&c)[0], (WidgetKind::Clock, 1, Px { x: 3000, y: 816, w: 600, h: 184 }));
+        assert_eq!(at(&c)[1], (WidgetKind::Visualizer, 0, Px { x: 0, y: 620, w: 2000, h: 280 }));
+        c.widgets.insert(WidgetKind::Clock, Some("a".into()));
+        assert_eq!(at(&c)[0], (WidgetKind::Clock, 0, Px { x: 1352, y: 48, w: 600, h: 184 }));
+        assert!(widgets(&c, &[], full_size).is_empty());
+    }
+}

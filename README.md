@@ -14,6 +14,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 | Ctrl+Alt+Shift+M | Cursor alignment off and on |
 
 - **Screens**: starts from LittleBigMouse's saved layout if it has one for the connected monitors.
+  Give a monitor its angles (turned, tilted back, leaning) and every wallpaper lines up as seen from about 60 cm in
+  front of the middle of all screens.
 - **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
   *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
   text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.
@@ -21,6 +23,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
   `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
   camera is on only while the wallpaper can be seen.
+- **Colors**: brightness, contrast, saturation, warmth and tint of each monitor's part of the wallpaper. Nothing else
+  on the screen changes, and neither does Windows' own wallpaper.
+- **Widgets** stay where they are on the desktop. Arrange them on the picture of each screen in the settings.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
 - **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
   it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
@@ -28,8 +33,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
-- **Audio visualizer** shows whatever the PC is playing. It stops when it's quiet, covered by a maximized app,
-  on battery or in goodnight.
+- **Audio visualizer** is one line across the screen that moves with whatever the PC is playing, bass in the
+  middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
 
 Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wallpaper from before DeskSpace.
 

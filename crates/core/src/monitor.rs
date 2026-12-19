@@ -1,4 +1,4 @@
-use crate::layout::{Px, Rect};
+use crate::layout::{Angle, Px, Rect};
 use windows::{
     Win32::{
         Foundation::{LPARAM, RECT},
@@ -22,6 +22,7 @@ pub struct Monitor {
     pub px: Px,
     /// Place and size in the room, in millimetres.
     pub mm: Rect,
+    pub angle: Angle,
     pub primary: bool,
     pub scale: f32,
 }
@@ -170,6 +171,7 @@ fn describe(h: HMONITOR) -> Option<Monitor> {
         path,
         px,
         mm: Rect { x: 0.0, y: 0.0, w, h },
+        angle: Angle::default(),
         primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         scale: dpi as f32 / 96.0,
     })

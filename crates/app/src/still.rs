@@ -153,7 +153,7 @@ fn save(gpu: &Gpu, source: &Source, part: &Part, eye: view::Eye, file: &Path) ->
     }
 }
 
-fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Result<()> {
+pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Result<()> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = wic.CreateStream()?;
@@ -189,19 +189,23 @@ mod tests {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
-        let mon = |px: (i32, i32, i32, i32), mm: (f64, f64, f64, f64)| Monitor {
-            key: String::new(),
+        // `DESKSPACE_CONFIG` is settings to use: {"angles": {"left": {"turn": -30}}, "colors": ...}
+        let config = std::env::var("DESKSPACE_CONFIG").unwrap_or("{}".into());
+        let config: Config = serde_json::from_str(&config).unwrap();
+        let mon = |key: &str, px: (i32, i32, i32, i32), mm: (f64, f64, f64, f64)| Monitor {
+            key: key.into(),
             name: String::new(),
             path: String::new(),
             px: Px { x: px.0, y: px.1, w: px.2, h: px.3 },
             mm: Rect { x: mm.0, y: mm.1, w: mm.2, h: mm.3 },
             primary: false,
             scale: 1.0,
+            angle: config.angles.get(key).copied().unwrap_or_default(),
         };
         let mons = [
-            mon((-1080, -320, 1080, 1920), (-434.0, -405.0, 299.0, 531.0)),
-            mon((307, -1080, 1920, 1080), (-95.0, -336.0, 527.0, 296.0)),
-            mon((0, 0, 2560, 1600), (0.0, 0.0, 344.0, 215.0)),
+            mon("left", (-1080, -320, 1080, 1920), (-434.0, -405.0, 299.0, 531.0)),
+            mon("top", (307, -1080, 1920, 1080), (-95.0, -336.0, 527.0, 296.0)),
+            mon("laptop", (0, 0, 2560, 1600), (0.0, 0.0, 344.0, 215.0)),
         ];
         let mons = if std::env::var("DESKSPACE_ONE").is_ok() { &mons[2..] } else { &mons[..] };
         let wallpaper = match std::env::var("DESKSPACE_FILE") {
@@ -212,7 +216,7 @@ mod tests {
             Err(_) => Wallpaper::Effect { name: "Aurora".into() },
         };
         let out = PathBuf::from(std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT"));
-        let files = render(&Config { wallpaper, ..Default::default() }, mons, &out, "desk").unwrap();
+        let files = render(&Config { wallpaper, ..config }, mons, &out, "desk").unwrap();
         assert!(files.iter().all(|f| f.metadata().unwrap().len() > 1000));
     }
 }

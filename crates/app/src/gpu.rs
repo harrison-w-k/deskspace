@@ -7,8 +7,8 @@ use crate::{
 };
 use deskspace_core::{
     Config, Monitor, Rect, Wallpaper,
-    config::{EFFECTS, Follow},
-    layout::{Framing, bounds, crop},
+    config::{EFFECTS, Follow, Look},
+    layout::{Angle, Framing, Glass, canvas, crop, glass},
 };
 use std::path::Path;
 use windows::{
@@ -28,6 +28,7 @@ use windows::{
 /// Effects start here, so a still and the moving version begin with the same frame.
 pub const EFFECT_START: f32 = 20.0;
 const ROOM: u32 = 3;
+const SAME: [[f32; 4]; 3] = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
 /// How much larger than the screens a picture is drawn when it follows the viewer.
 const SPARE: f64 = 1.12;
 
@@ -47,6 +48,8 @@ struct Frame {
     home: [f32; 3],
     _pad: f32,
     slack: [f32; 4],
+    glass: [[f32; 4]; 3],
+    look: [[f32; 4]; 3],
 }
 
 pub enum Source {
@@ -148,7 +151,7 @@ impl Gpu {
                 time: EFFECT_START,
             }),
             Wallpaper::Scene { path } => {
-                let canvas = bounds(mons.iter().map(|m| m.mm));
+                let canvas = canvas(mons);
                 // Pixels of the sharpest monitor that one of the scene covers.
                 let density = |size| {
                     let part = |m: &Monitor| m.px.w as f64 / (self::crop(canvas, m.mm, size, framing(config)).w * size.0);
@@ -241,6 +244,13 @@ impl Gpu {
         if let Source::Scene(scene) = source {
             scene.draw(self, part, eye, target)?;
             unsafe { self.ctx.OMSetRenderTargets(None, None) };
+            if part.look != SAME {
+                // Its layers blend with each other, so colours are changed once they are all there.
+                let drawn = scene.copy(self, target, part.pixels)?;
+                let crop = [0.0, 0.0, 1.0, 1.0];
+                let frame = Frame { crop, place: crop, home: [0.0, 0.0, DISTANCE], glass: SAME, look: part.look, ..Default::default() };
+                self.fill(&self.ps_image, &[Some(drawn), None], &frame, target);
+            }
             return Ok(());
         }
         let mut frame = Frame {
@@ -251,27 +261,39 @@ impl Gpu {
             eye,
             home: [part.canvas[0] / 2.0, part.canvas[1] / 2.0, DISTANCE],
             slack: [part.slack[0], part.slack[1], 0.0, 0.0],
+            glass: part.glass(eye).map(|r| [r[0] as f32, r[1] as f32, r[2] as f32, 0.0]),
+            look: part.look,
             ..Default::default()
         };
+        match source {
+            Source::Image { view, depth, .. } => {
+                frame.has_depth = depth.is_some() as u32;
+                self.fill(&self.ps_image, &[Some(view.clone()), depth.clone()], &frame, target);
+            }
+            Source::Video(v) => {
+                (frame.used, frame.full_range, frame.bt601) = (v.used, v.full_range as u32, v.bt601 as u32);
+                self.fill(&self.ps_video, &v.views, &frame, target);
+            }
+            Source::Effect { index, time } => {
+                (frame.effect, frame.time) = (*index, *time);
+                self.fill(&self.ps_effect, &[None, None], &frame, target);
+            }
+            Source::Scene(_) => unreachable!(),
+        }
+        Ok(())
+    }
+
+    /// Runs a shader over every pixel of `target`.
+    fn fill(
+        &self,
+        shader: &ID3D11PixelShader,
+        views: &[Option<ID3D11ShaderResourceView>; 2],
+        frame: &Frame,
+        target: &ID3D11RenderTargetView,
+    ) {
         unsafe {
-            let shader = match source {
-                Source::Image { view, depth, .. } => {
-                    frame.has_depth = depth.is_some() as u32;
-                    self.ctx.PSSetShaderResources(0, Some(&[Some(view.clone()), depth.clone()]));
-                    &self.ps_image
-                }
-                Source::Video(v) => {
-                    self.ctx.PSSetShaderResources(0, Some(&v.views));
-                    (frame.used, frame.full_range, frame.bt601) = (v.used, v.full_range as u32, v.bt601 as u32);
-                    &self.ps_video
-                }
-                Source::Effect { index, time } => {
-                    (frame.effect, frame.time) = (*index, *time);
-                    &self.ps_effect
-                }
-                Source::Scene(_) => unreachable!(),
-            };
-            self.ctx.UpdateSubresource(&self.frame, 0, None, (&raw const frame).cast(), 0, 0);
+            self.ctx.PSSetShaderResources(0, Some(views));
+            self.ctx.UpdateSubresource(&self.frame, 0, None, (&raw const *frame).cast(), 0, 0);
             self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.frame.clone())]));
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetShader(shader, None);
@@ -281,7 +303,6 @@ impl Gpu {
             self.ctx.PSSetShaderResources(0, Some(&[None, None]));
             self.ctx.OMSetRenderTargets(None, None);
         }
-        Ok(())
     }
 }
 
@@ -350,6 +371,10 @@ fn framing(config: &Config) -> Framing {
     Framing { zoom: f.zoom * SPARE, pan_x: f.pan_x * k, pan_y: f.pan_y * k }
 }
 
+fn look(config: &Config, m: &Monitor) -> [[f32; 4]; 3] {
+    config.colors.get(&m.key).filter(|l| **l != Look::default()).map_or(SAME, Look::matrix)
+}
+
 /// What one monitor shows.
 pub struct Part {
     pub crop: Rect,
@@ -359,12 +384,14 @@ pub struct Part {
     pub slack: [f32; 2],
     /// Size it is drawn at.
     pub pixels: (u32, u32),
+    angle: Angle,
+    look: [[f32; 4]; 3],
 }
 
 impl Part {
     /// `lean` draws no more pixels than the picture has there; the desktop scales it up.
     pub fn of(m: &Monitor, all: &[Monitor], source: &Source, config: &Config, lean: bool) -> Self {
-        let canvas = bounds(all.iter().map(|m| m.mm));
+        let canvas = canvas(all);
         let picture = match source {
             Source::Image { size, .. } => *size,
             Source::Video(v) => (v.size.0 as f64, v.size.1 as f64),
@@ -387,6 +414,16 @@ impl Part {
             ),
         };
         let place = Rect { x: m.mm.x - canvas.x, y: m.mm.y - canvas.y, ..m.mm };
-        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], slack, pixels }
+        Self { crop, place, canvas: [canvas.w as f32, canvas.h as f32], slack, pixels, angle: m.angle, look: look(config, m) }
+    }
+
+    /// Which point of the flat wall, in parts of `place`, is seen through a point of the monitor.
+    pub fn glass(&self, eye: Eye) -> Glass {
+        glass(self.place, self.angle, eye.map(|v| v as f64))
+    }
+
+    /// Takes on changed colours while playing.
+    pub fn recolour(&mut self, config: &Config, m: &Monitor) {
+        self.look = look(config, m);
     }
 }

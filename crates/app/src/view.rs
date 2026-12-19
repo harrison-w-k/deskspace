@@ -6,7 +6,7 @@ use crate::app::CREATE_NO_WINDOW;
 use deskspace_core::{
     Config, Monitor, Rect,
     config::Follow,
-    layout::bounds,
+    layout::{self, canvas},
 };
 use std::{
     io::{Error, ErrorKind, Read, Result, Write},
@@ -27,15 +27,14 @@ use windows::Win32::{
     UI::WindowsAndMessaging::GetCursorPos,
 };
 
-/// A usual distance from eyes to screen, in mm.
-pub const DISTANCE: f32 = 600.0;
+pub const DISTANCE: f32 = layout::DISTANCE as f32;
 const TRACKER_PORT: u16 = 8765;
 
 pub type Eye = [f32; 3];
 
 /// Straight ahead of the middle of everything. What stills are drawn from.
 pub fn home(mons: &[Monitor]) -> Eye {
-    let all = bounds(mons.iter().map(|m| m.mm));
+    let all = canvas(mons);
     [all.w as f32 / 2.0, all.h as f32 / 2.0, DISTANCE]
 }
 
@@ -54,7 +53,7 @@ pub struct View {
 
 impl View {
     pub fn new(config: &Config, mons: &[Monitor]) -> Self {
-        let all = bounds(mons.iter().map(|m| m.mm));
+        let all = canvas(mons);
         let named = mons.iter().find(|m| Some(&m.key) == config.camera_on.as_ref());
         let camera = named.or(mons.iter().find(|m| m.primary)).or(mons.first()).map_or(all, |m| m.mm);
         let home = home(mons);
@@ -115,7 +114,7 @@ impl View {
     fn mouse(&self) -> Option<Eye> {
         let mut p = POINT::default();
         unsafe { GetCursorPos(&mut p) }.ok()?;
-        let all = bounds(self.mons.iter().map(|m| m.mm));
+        let all = canvas(&self.mons);
         let m = self.mons.iter().find(|m| m.px.contains((p.x, p.y)))?;
         let x = m.mm.x - all.x + (p.x - m.px.x) as f64 * m.mm.w / m.px.w as f64;
         let y = m.mm.y - all.y + (p.y - m.px.y) as f64 * m.mm.h / m.px.h as f64;
@@ -311,6 +310,7 @@ mod tests {
             mm: Rect { x, y, w, h },
             primary: false,
             scale: 1.0,
+            angle: Default::default(),
         };
         let mons = [mon("left", -434.0, -400.0, 300.0, 530.0), mon("laptop", 0.0, 0.0, 344.0, 216.0)];
         let config = Config { camera_on: Some("laptop".into()), ..Default::default() };

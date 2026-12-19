@@ -2,7 +2,7 @@
 //!
 //! A process of its own, so ending it gives back every byte the GPU driver and decoder took, and a
 //! crash in either can't touch the mouse. The main app sends one byte whenever it changes which
-//! monitors should move (bit per monitor), and closing the pipe ends the player.
+//! monitors should move (bit per monitor) or the colours in the settings, and closing the pipe ends the player.
 
 use crate::{
     desktop,
@@ -15,7 +15,7 @@ use std::{
     io::Read,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
     },
     time::{Duration, Instant},
 };
@@ -41,12 +41,13 @@ struct Screen {
 }
 
 pub fn run() -> Result<()> {
-    let moving = Arc::new(AtomicU8::new(0));
-    let (byte, main_thread) = (moving.clone(), unsafe { GetCurrentThreadId() });
+    let (moving, told) = (Arc::new(AtomicU8::new(0)), Arc::new(AtomicBool::new(false)));
+    let (byte, tell, main_thread) = (moving.clone(), told.clone(), unsafe { GetCurrentThreadId() });
     std::thread::spawn(move || {
         let mut buf = [0u8; 1];
         while std::io::stdin().read_exact(&mut buf).is_ok() {
             byte.store(buf[0], Relaxed);
+            tell.store(true, Relaxed);
             unsafe {
                 let _ = PostThreadMessageW(main_thread, WM_NULL, Default::default(), Default::default());
             }
@@ -78,6 +79,13 @@ pub fn run() -> Result<()> {
     let mut last = i64::MIN / 2;
     let mut frames = 0i64;
     loop {
+        if told.swap(false, Relaxed) {
+            let config = Config::load();
+            for (s, m) in screens.iter_mut().zip(&mons) {
+                s.part.recolour(&config, m);
+                s.shown = false; // draws it again, even a picture that is holding still
+            }
+        }
         let on = moving.load(Relaxed);
         if on == 0 {
             zero = None;

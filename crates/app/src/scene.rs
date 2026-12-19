@@ -7,7 +7,10 @@ use crate::{
     gpu::{Gpu, Part, made},
     view::{DISTANCE, Eye},
 };
-use deskspace_core::package::{Frame, Package, Pixels, Tex};
+use deskspace_core::{
+    layout::inverse,
+    package::{Frame, Package, Pixels, Tex},
+};
 use serde_json::Value;
 use std::{cell::RefCell, collections::HashMap, f64::consts::TAU, path::Path, rc::Rc};
 use windows::{
@@ -640,6 +643,7 @@ impl Scene {
             })
         };
         let (near, far) = (slide(40.0), slide(250.0));
+        let onto = inverse(&part.glass(eye));
         unsafe {
             ctx.ClearRenderTargetView(target, &self.clear);
             ctx.VSSetShader(&self.vs, None);
@@ -676,12 +680,12 @@ impl Scene {
                     let [x, y] = l.world.on([x, y]);
                     [x / self.size.0 - by[0], 1.0 - y / self.size.1 - by[1]]
                 };
-                let x = (at[0] - part.crop.x) / part.crop.w;
-                let y = (at[1] - part.crop.y) / part.crop.h;
-                *corner = [x as f32 * 2.0 - 1.0, 1.0 - y as f32 * 2.0, 0.0, 0.0];
+                let p = [(at[0] - part.crop.x) / part.crop.w, (at[1] - part.crop.y) / part.crop.h];
+                let [x, y, w] = onto.map(|r| r[0] * p[0] + r[1] * p[1] + r[2]);
+                *corner = [x * 2.0 - w, w - y * 2.0, 0.0, w].map(|v| v as f32);
             }
             // Not on this monitor.
-            let outside = |i: usize, sign: f32| g.corners.iter().all(|c| c[i] * sign >= 1.0);
+            let outside = |i: usize, sign: f32| g.corners.iter().all(|c| c[i] * sign >= c[3]);
             if [0, 1].iter().any(|&i| outside(i, 1.0) || outside(i, -1.0)) {
                 continue;
             }
@@ -750,7 +754,7 @@ impl Scene {
     }
 
     /// Copies what is drawn so far, to read from while drawing over it.
-    fn copy(&self, gpu: &Gpu, target: &ID3D11RenderTargetView, size: (u32, u32)) -> Result<ID3D11ShaderResourceView> {
+    pub fn copy(&self, gpu: &Gpu, target: &ID3D11RenderTargetView, size: (u32, u32)) -> Result<ID3D11ShaderResourceView> {
         let mut all = self.copied.borrow_mut();
         if !all.iter().any(|c| c.size == size) {
             let desc = D3D11_TEXTURE2D_DESC {

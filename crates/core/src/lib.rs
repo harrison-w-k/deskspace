@@ -4,6 +4,7 @@ pub mod layout;
 pub mod lbm;
 pub mod monitor;
 pub mod package;
+pub mod place;
 pub mod secret;
 pub mod startup;
 
@@ -27,6 +28,9 @@ pub fn placed_monitors(config: &Config) -> Vec<Monitor> {
             }
         }
         _ => layout::arrange(&mut mons),
+    }
+    for m in &mut mons {
+        m.angle = config.angles.get(&m.key).copied().unwrap_or_default();
     }
     mons
 }

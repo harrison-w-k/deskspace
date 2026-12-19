@@ -40,6 +40,14 @@ Monitor identity matches Little Big Mouse's, so its saved layouts are used until
 - When nothing should animate (battery, lock, display off, all covered, goodnight) the decoder and
   GPU device are released and the still shows.
 
+### Angles and colours
+`layout::glass` gives, for a point of a turned monitor, the point of the flat wall seen through it. Every pixel shader
+looks there, and scenes move their corners by the inverse, so one function covers all kinds of wallpaper.
+`layout::canvas` is the part of that wall all monitors show together. Cursor crossing ignores angles.
+
+`Look::matrix` turns a monitor's colours into one matrix, applied in the same pass; only scenes need a second one,
+since their layers blend with each other. A playing wallpaper takes on new colours without starting over.
+
 ### Depth
 `view.rs` turns the mouse or the tracker's poses into an eye position in millimetres. Something `d` mm behind the
 glass slides by `(home - eye) * d / (600 + d)`, which is nothing at home, so stills match the first moving frame.
@@ -54,6 +62,9 @@ The tracker is the user's own Python program, started in a job object so it and 
 
 ### Widgets
 Small layered windows at the bottom of the window stack, redrawn only when their content changes.
+- They can't be moved on the desktop. `place::widgets` decides where they go for both programs, so the settings page
+  shows what the desktop does.
+- They have no background, so text and shapes carry a thin shadow to stay readable on bright wallpapers.
 - Claude plan limits come from `claude -p /usage`, which answers without calling a model. DeskSpace never touches
   the login. The text is meant for people, so a later Claude Code may change it; `claude::parse` is the place to fix.
   The status line gets the same numbers as JSON, but only while a terminal session runs, and it is often taken.

@@ -1,4 +1,4 @@
-use crate::layout::{Framing, Rect};
+use crate::layout::{Angle, Framing, Rect};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
@@ -70,6 +70,41 @@ impl WidgetKind {
     }
 }
 
+/// How one monitor's part of the wallpaper is adjusted, so it matches the others. Each is -1 to 1; 0 changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Above 0 is more orange, below is more blue.
+    pub warmth: f32,
+    /// Above 0 is more pink, below is more green.
+    pub tint: f32,
+}
+
+impl Look {
+    /// What to multiply (red, green, blue, 1) by to get each of the new red, green and blue.
+    pub fn matrix(&self) -> [[f32; 4]; 3] {
+        let luma = [0.2126, 0.7152, 0.0722];
+        let gain = [1.0 + 0.25 * self.warmth, 1.0 - 0.2 * self.tint, 1.0 - 0.25 * self.warmth];
+        // Warmth and tint leave greys as bright as they were.
+        let bright: f32 = (0..3).map(|i| luma[i] * gain[i]).sum();
+        let gain = gain.map(|g| g / bright);
+        let (by, contrast, colour) =
+            (1.0 + 0.5 * self.brightness, 1.0 + 0.5 * self.contrast, 1.0 + self.saturation);
+        std::array::from_fn(|to| {
+            std::array::from_fn(|from| match from {
+                3 => 0.5 * (1.0 - contrast),
+                _ => {
+                    let own = if from == to { colour } else { 0.0 };
+                    by * contrast * gain[from] * (own + (1.0 - colour) * luma[from])
+                }
+            })
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct City {
     pub name: String,
@@ -84,8 +119,12 @@ pub struct Config {
     pub cursor: bool,
     /// Monitor set -> monitor -> its place in the room, in millimetres.
     pub layouts: BTreeMap<String, BTreeMap<String, Rect>>,
+    /// Monitor -> how it is turned.
+    pub angles: BTreeMap<String, Angle>,
     pub wallpaper: Wallpaper,
     pub framing: Framing,
+    /// Monitor -> how its wallpaper is adjusted.
+    pub colors: BTreeMap<String, Look>,
     pub fps: u32,
     pub follow: Follow,
     /// How strongly: 1 is what a real window would do.
@@ -96,6 +135,8 @@ pub struct Config {
     pub tracker: Option<PathBuf>,
     /// Shown widgets, and the monitor each is on (None: the primary one).
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
+    /// Where widgets were put, if not left in the column.
+    pub places: BTreeMap<WidgetKind, Position>,
     pub city: Option<City>,
     pub fahrenheit: bool,
     pub clock_24h: bool,
@@ -110,14 +151,17 @@ impl Default for Config {
         Self {
             cursor: true,
             layouts: BTreeMap::new(),
+            angles: BTreeMap::new(),
             wallpaper: Wallpaper::Windows,
             framing: Framing::default(),
+            colors: BTreeMap::new(),
             fps: 30,
             follow: Follow::Nothing,
             depth: 1.0,
             camera_on: None,
             tracker: None,
             widgets: WidgetKind::ALL.into_iter().map(|k| (k, None)).collect(),
+            places: BTreeMap::new(),
             city: None,
             fahrenheit: true,
             clock_24h: false,
@@ -127,10 +171,10 @@ impl Default for Config {
     }
 }
 
-/// Where a widget was dragged to.
+/// Where a widget was put.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Position {
-    /// The monitor the settings window had it on at the time. Choosing another one there resets the place.
+    /// The monitor chosen for it at the time. Choosing another one resets the place.
     pub assigned: Option<String>,
     pub monitor: String,
     /// Top left corner, as a fraction of the monitor.
@@ -153,6 +197,7 @@ pub struct Phone {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// From when widgets were dragged on the desktop itself. Only read, until there are `Config::places`.
     pub positions: BTreeMap<WidgetKind, Position>,
     /// What the current stills were drawn from, so a restart doesn't draw them again.
     pub still_of: String,
@@ -184,7 +229,13 @@ fn save<T: Serialize>(file: &str, value: &T) -> io::Result<()> {
 
 impl Config {
     pub fn load() -> Self {
-        load("config.json")
+        let mut c: Self = load("config.json");
+        if c.places.is_empty() {
+            c.places = State::load().positions;
+            // It was a small box then, and is as wide as the screen now.
+            c.places.remove(&WidgetKind::Visualizer);
+        }
+        c
     }
     pub fn save(&self) -> io::Result<()> {
         save("config.json", self)
@@ -207,6 +258,23 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_change_only_what_they_say() {
+        let see = |l: Look, c: [f32; 3]| l.matrix().map(|r| r[0] * c[0] + r[1] * c[1] + r[2] * c[2] + r[3]);
+        let near = |a: [f32; 3], b: [f32; 3]| assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-5), "{a:?} {b:?}");
+        let (teal, none) = ([0.1, 0.6, 0.5], Look::default());
+        near(see(none, teal), teal);
+        near(see(Look { brightness: 1.0, ..none }, teal), teal.map(|c| c * 1.5));
+        near(see(Look { contrast: -1.0, ..none }, [0.0, 0.5, 1.0]), [0.25, 0.5, 0.75]);
+        let grey = see(Look { saturation: -1.0, ..none }, teal);
+        near(grey, [grey[0]; 3]);
+        let light = |c: [f32; 3]| c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722;
+        let warm = see(Look { warmth: 1.0, tint: 1.0, ..none }, [0.5; 3]);
+        assert!(warm[0] > warm[2] && warm[0] > warm[1] && (light(warm) - 0.5).abs() < 1e-5, "{warm:?}");
+        // Pure black stays black, which is what an OLED panel is for.
+        near(see(Look { brightness: 1.0, saturation: 0.5, warmth: 1.0, tint: -1.0, ..none }, [0.0; 3]), [0.0; 3]);
+    }
 
     #[test]
     fn config_survives_a_round_trip_and_missing_fields() {

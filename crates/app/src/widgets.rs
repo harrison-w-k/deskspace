@@ -4,11 +4,11 @@ use crate::{
     calendar::Event,
     claude::{Limit, Limits},
     media::{Command, Media},
-    spectrum::Bars,
+    spectrum::{BARS, Bars},
     weather::Weather,
 };
 use chrono::{DateTime, Local};
-use deskspace_core::{Config, WidgetKind, config::Phone};
+use deskspace_core::{Config, Monitor, WidgetKind, config::Phone, place::full_size};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
@@ -46,25 +46,39 @@ const PORT_TAKEN: &str = "Another app uses its port";
 
 type Box4 = (f32, f32, f32, f32);
 
-/// Width and height at 100% scaling.
-pub fn size(kind: WidgetKind, data: &Data) -> (f32, f32) {
-    match kind {
-        WidgetKind::Clock => (300.0, 92.0),
-        WidgetKind::Date => (300.0, 52.0),
-        WidgetKind::Weather => (300.0, 84.0),
-        WidgetKind::Media => (300.0, 88.0),
-        WidgetKind::Visualizer => (300.0, 72.0),
-        WidgetKind::Claude => match &data.claude {
-            Some(Ok(_)) => (300.0, 124.0),
-            _ => (300.0, 52.0),
-        },
-        WidgetKind::Phone => (300.0, if data.phone.is_some() { 70.0 } else { 52.0 }),
+/// Width and height at 100% scaling, for what it shows now.
+pub fn size(kind: WidgetKind, data: &Data, m: &Monitor) -> (f32, f32) {
+    let (w, h) = full_size(kind, m);
+    let h = match kind {
+        WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
+        WidgetKind::Phone if data.phone.is_none() => 52.0,
         WidgetKind::Calendar => match &data.calendar {
-            Some(Ok(events)) if !events.is_empty() => (300.0, 20.0 + 44.0 * events.len().min(5) as f32),
-            _ => (300.0, 52.0),
+            Some(Ok(events)) if !events.is_empty() => 20.0 + 44.0 * events.len().min(5) as f32,
+            _ => 52.0,
         },
-        WidgetKind::Goodnight => (52.0, 52.0),
+        _ => h,
+    };
+    (w, h)
+}
+
+/// How far the visualizer's line is from the middle, -1 to 1, at `x` from -1 to 1 along it. `far` is the same
+/// distance from the centre at 100% scaling. Bass is in the centre and treble at both ends, and the waves run
+/// outwards.
+fn wave(bars: &Bars, x: f32, far: f32, seconds: f64) -> f32 {
+    let at = x.abs() * (BARS - 1) as f32;
+    // A soft average of nearby bars, mirrored at the centre so there is no kink there.
+    let (mut sum, mut all) = (0.0, 0.0);
+    for (i, bar) in bars.iter().enumerate() {
+        let near = |d: f32| (-d * d / 4.0).exp();
+        let weight = near(i as f32 - at) + near(i as f32 + at);
+        sum += bar * weight;
+        all += weight;
     }
+    let loud = (sum / all).powf(1.5);
+    // Distance from the centre, rounded off where its sign changes.
+    let out = (far * far + 900.0).sqrt() as f64;
+    let ripple = (out / 24.0 - seconds * 5.0).sin() * 0.7 + (out / 41.0 - seconds * 3.1).sin() * 0.3;
+    loud * (1.0 - x * x) * ripple as f32
 }
 
 /// The media button at a point of the widget.
@@ -110,9 +124,39 @@ impl Painter {
         }
     }
 
-    /// Paints a widget into its window and returns its size in pixels.
-    pub fn paint(&self, hwnd: HWND, kind: WidgetKind, scale: f32, scene: &Scene) -> Result<(i32, i32)> {
-        let (w, h) = size(kind, scene.data);
+    /// Paints a widget into its window.
+    pub fn paint(&self, hwnd: HWND, kind: WidgetKind, m: &Monitor, scene: &Scene) -> Result<()> {
+        self.draw(kind, m, scene, |dc, (cx, cy), _| unsafe {
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+                ..Default::default()
+            };
+            let (size, from) = (SIZE { cx, cy }, POINT::default());
+            let _ = UpdateLayeredWindow(
+                hwnd,
+                None,
+                None,
+                Some(&size),
+                Some(dc),
+                Some(&from),
+                COLORREF(0),
+                Some(&blend),
+                ULW_ALPHA,
+            );
+        })
+    }
+
+    /// Draws a widget and hands it to `show`, with its size in pixels and the pixels themselves.
+    fn draw(
+        &self,
+        kind: WidgetKind,
+        m: &Monitor,
+        scene: &Scene,
+        show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
+    ) -> Result<()> {
+        let ((w, h), scale) = (size(kind, scene.data, m), m.scale);
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         unsafe {
             let dc = CreateCompatibleDC(None);
@@ -139,42 +183,32 @@ impl Painter {
                 self.target.EndDraw(None, None).and(content)
             })();
             if drawn.is_ok() {
-                let blend = BLENDFUNCTION {
-                    BlendOp: AC_SRC_OVER as u8,
-                    SourceConstantAlpha: 255,
-                    AlphaFormat: AC_SRC_ALPHA as u8,
-                    ..Default::default()
-                };
-                let _ = UpdateLayeredWindow(
-                    hwnd,
-                    None,
-                    None,
-                    Some(&SIZE { cx: pw, cy: ph }),
-                    Some(dc),
-                    Some(&POINT::default()),
-                    COLORREF(0),
-                    Some(&blend),
-                    ULW_ALPHA,
-                );
+                show(dc, (pw, ph), bits.cast());
             }
             SelectObject(dc, old);
             let _ = DeleteObject(bitmap.into());
             let _ = DeleteDC(dc);
             drawn?;
         }
-        Ok((pw, ph))
+        Ok(())
     }
 
     fn content(&self, kind: WidgetKind, (w, h): (f32, f32), s: &Scene) -> Result<()> {
         if kind == WidgetKind::Goodnight {
             // Nearly black while the screens are, so it can be found again without lighting up the room.
-            // Clicks fall through pixels that are fully see-through, so a trace of black stays behind it.
-            let (back, cover) = if s.goodnight { (0, 0.02) } else { (0x10131A, 0.80) };
-            self.round((0.0, 0.0, w, h), w / 2.0, back, cover)?;
+            self.clickable((0.0, 0.0, w, h))?;
             let (color, alpha) = if s.goodnight { (0x3A3F4A, 0.6) } else { (WHITE, 0.92) };
             return self.icon("\u{E708}", (0.0, 0.0, w, h), 20.0, color, alpha);
         }
-        self.round((0.0, 0.0, w, h), 16.0, 0x10131A, 0.80)?;
+        let unset = match kind {
+            WidgetKind::Weather => s.config.city.is_none(),
+            WidgetKind::Calendar => s.config.calendar.is_none(),
+            WidgetKind::Phone => s.config.phone.is_none(),
+            _ => false,
+        };
+        if unset {
+            self.clickable((0.0, 0.0, w, h))?; // opens the settings
+        }
         let line = |y: f32, h: f32| (18.0, y, w - 36.0, h);
         match kind {
             WidgetKind::Clock => {
@@ -205,18 +239,21 @@ impl Painter {
             WidgetKind::Media => match &s.data.media {
                 Some(m) => self.media(m, w)?,
                 None => {
-                    self.round((12.0, 12.0, COVER, COVER), 10.0, WHITE, 0.07)?;
                     self.icon("\u{E8D6}", (12.0, 12.0, COVER, COVER), 22.0, WHITE, 0.35)?;
                     self.text("Nothing playing", (90.0, 33.0, w - 108.0, 22.0), 14.0, WHITE, 0.6, Style::Normal)?;
                 }
             },
             WidgetKind::Visualizer => {
-                // Bars grow both ways from the middle, resting as a row of dots.
-                for (i, &level) in s.data.bars.iter().enumerate() {
-                    let tall = 4.0 + (h - 24.0) * level;
-                    let at = (23.5 + 8.0 * i as f32, (h - tall) / 2.0, 5.0, tall);
-                    self.round(at, 2.5, SOUND, 0.35 + 0.65 * level)?;
-                }
+                let seconds = s.now.timestamp_millis() as f64 / 1000.0;
+                let steps = (w / 4.0) as usize;
+                let line: Vec<_> = (0..=steps)
+                    .map(|i| {
+                        let x = i as f32 / steps as f32 * 2.0 - 1.0;
+                        let up = wave(&s.data.bars, x, x * w / 2.0, seconds);
+                        Vector2 { x: (x + 1.0) * w / 2.0, y: h / 2.0 - up * (h / 2.0 - 6.0) }
+                    })
+                    .collect();
+                self.line(&line)?;
             }
             WidgetKind::Claude => match &s.data.claude {
                 None => self.note("Claude", "Loading", w)?,
@@ -297,13 +334,13 @@ impl Painter {
                 self.target.FillRoundedRectangle(&rounded(cover, 10.0), &brush);
             },
             None => {
-                self.round(cover, 10.0, WHITE, 0.07)?;
                 self.icon("\u{E8D6}", cover, 22.0, WHITE, 0.35)?;
             }
         }
         self.text(&m.title, (90.0, 9.0, w - 106.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
         self.text(&m.artist, (90.0, 28.0, w - 106.0, 18.0), 12.0, WHITE, 0.65, Style::Normal)?;
         let play = if m.playing { "\u{E769}" } else { "\u{E768}" };
+        self.clickable((88.0, 48.0, 102.0, 34.0))?;
         for (glyph, x) in [("\u{E892}", 88.0), (play, 122.0), ("\u{E893}", 156.0)] {
             self.icon(glyph, (x, 48.0, 34.0, 34.0), 15.0, WHITE, 0.9)?;
         }
@@ -326,7 +363,7 @@ impl Painter {
 
     fn bar(&self, y: f32, w: f32, percent: u32, color: u32) -> Result<()> {
         let wide = w - 36.0;
-        self.round((18.0, y, wide, 6.0), 3.0, WHITE, 0.12)?;
+        self.round((18.0, y, wide, 6.0), 3.0, WHITE, 0.25)?;
         if percent > 0 {
             let filled = (wide * percent.min(100) as f32 / 100.0).max(6.0);
             self.round((18.0, y, filled, 6.0), 3.0, color, 1.0)?;
@@ -340,10 +377,39 @@ impl Painter {
         self.text(text, (92.0, 15.0, w - 110.0, 22.0), 13.0, WHITE, 0.65, Style::Right)
     }
 
+    /// Clicks fall through pixels that are fully see-through, so this leaves a trace nobody can see.
+    fn clickable(&self, at: Box4) -> Result<()> {
+        unsafe {
+            let brush = self.target.CreateSolidColorBrush(&rgb(0, 0.004), None)?;
+            self.target.FillRoundedRectangle(&rounded(at, 0.0), &brush);
+        }
+        Ok(())
+    }
+
+    /// With nothing behind them, widgets need a shadow to be readable on a bright wallpaper.
     fn round(&self, at: Box4, radius: f32, color: u32, alpha: f32) -> Result<()> {
         unsafe {
+            let shadow = self.target.CreateSolidColorBrush(&rgb(0, 0.3 * alpha), None)?;
+            let around = (at.0 - 1.0, at.1 - 0.5, at.2 + 2.0, at.3 + 2.0);
+            self.target.FillRoundedRectangle(&rounded(around, radius + 1.0), &shadow);
             let brush = self.target.CreateSolidColorBrush(&rgb(color, alpha), None)?;
             self.target.FillRoundedRectangle(&rounded(at, radius), &brush);
+        }
+        Ok(())
+    }
+
+    fn line(&self, points: &[Vector2]) -> Result<()> {
+        unsafe {
+            let path = self.target.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(points[0], D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLines(&points[1..]);
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            for (color, alpha, thick) in [(0, 0.2, 6.0), (SOUND, 0.95, 2.5)] {
+                let brush = self.target.CreateSolidColorBrush(&rgb(color, alpha), None)?;
+                self.target.DrawGeometry(&path, &brush, thick, None);
+            }
         }
         Ok(())
     }
@@ -382,9 +448,13 @@ impl Painter {
             format.SetTrimming(&cut, &self.write.CreateEllipsisTrimmingSign(&format)?)?;
             let wide: Vec<u16> = text.encode_utf16().collect();
             let layout = self.write.CreateTextLayout(&wide, &format, at.2, at.3)?;
+            let shadow = self.target.CreateSolidColorBrush(&rgb(0, 0.32), None)?;
             let brush = self.target.CreateSolidColorBrush(&rgb(color, alpha), None)?;
-            let origin = Vector2 { x: at.0, y: at.1 };
-            self.target.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            let around = [(0.0, -0.8), (-1.0, 0.0), (1.0, 0.0), (0.0, 1.0), (0.0, 2.0)].map(|by| (by, &shadow));
+            for ((x, y), brush) in around.into_iter().chain([((0.0, 0.0), &brush)]) {
+                let origin = Vector2 { x: at.0 + x, y: at.1 + y };
+                self.target.DrawTextLayout(origin, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
+            }
         }
         Ok(())
     }
@@ -457,6 +527,8 @@ fn resets(t: DateTime<Local>, now: DateTime<Local>, h24: bool) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use deskspace_core::Px;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
     #[test]
     fn event_times_read_naturally() {
@@ -478,6 +550,22 @@ mod tests {
     }
 
     #[test]
+    fn the_sound_line_is_symmetric_and_rests_flat() {
+        let loud: Bars = std::array::from_fn(|i| 1.0 - i as f32 / BARS as f32);
+        let at = |bars, x: f32, t| wave(bars, x, x * 850.0, t);
+        let mut most = 0.0f32;
+        for i in 0..=200 {
+            let x = i as f32 / 200.0;
+            assert_eq!(at(&loud, x, 1.5), at(&loud, -x, 1.5));
+            assert_eq!(at(&[0.0; BARS], x, 1.5), 0.0);
+            most = most.max(at(&loud, x, 1.5).abs());
+        }
+        assert!(most > 0.4 && most <= 1.0, "{most}");
+        assert_eq!(at(&loud, 1.0, 1.5), 0.0);
+        assert_ne!(at(&loud, 0.2, 1.5), at(&loud, 0.2, 1.6));
+    }
+
+    #[test]
     fn ages_read_naturally() {
         let read = [-30, 59, 60, 3599, 3600, 86_399, 172_800].map(ago);
         let ages = ["just now", "just now", "1m ago", "59m ago", "1h ago", "23h ago", "2d ago"];
@@ -491,5 +579,61 @@ mod tests {
         assert_eq!(resets(at(19, 3, 20), now, false), "Resets in 4h 5m, at 3:20 AM");
         assert_eq!(resets(at(18, 23, 16), now, true), "Resets in 1m, at 23:16");
         assert_eq!(resets(at(23, 9, 0), now, false), "Resets in 4d 9h, Wed 9:00 AM");
+    }
+
+    /// Every widget over a half bright, half dark picture, to look at:
+    /// `DESKSPACE_OUT=file.png cargo test --release -p deskspace sheet -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn sheet() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let m = Monitor {
+            key: String::new(),
+            name: String::new(),
+            path: String::new(),
+            px: Px { x: 0, y: 0, w: 2560, h: 1600 },
+            mm: Default::default(),
+            angle: Default::default(),
+            primary: true,
+            scale: 1.75,
+        };
+        let bars = std::array::from_fn(|i| (0.95 - i as f32 * 0.02) * (0.75 + 0.25 * (i as f32 * 1.7).sin()));
+        let data = Data { bars, phone: Some(Phone { level: 15, at: 0 }), ..Default::default() };
+        let config = Config::default();
+        let scene = Scene { config: &config, data: &data, now: Local::now(), goodnight: false };
+        let painter = Painter::new().unwrap();
+        let (w, h) = (2560usize, 1600usize);
+        let mut sheet: Vec<[u8; 4]> =
+            (0..w * h).map(|i| if i % w < w / 2 { [235, 225, 170, 255] } else { [30, 18, 12, 255] }).collect();
+        for side in [0, 1280] {
+            let mut y = 0;
+            for kind in WidgetKind::ALL {
+                let x = if kind == WidgetKind::Visualizer { 0 } else { side };
+                let draw = |dc, (pw, ph): (i32, i32), pixels: *const [u8; 4]| {
+                    let _: HDC = dc;
+                    let clear = (0..pw * ph).filter(|&i| unsafe { (*pixels.add(i as usize))[3] } <= 2).count();
+                    println!("{kind:?}: {}% see-through", clear as i32 * 100 / (pw * ph));
+                    for i in 0..(pw * ph) as usize {
+                        let (px, to) = (unsafe { *pixels.add(i) }, (y + i / pw as usize) * w + x + i % pw as usize);
+                        for c in 0..3 {
+                            sheet[to][c] = px[c] + (sheet[to][c] as u32 * (255 - px[3] as u32) / 255) as u8;
+                        }
+                    }
+                    y += ph as usize;
+                };
+                if kind != WidgetKind::Visualizer || side == 0 {
+                    painter.draw(kind, &m, &scene, draw).unwrap();
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..100 {
+            painter.draw(WidgetKind::Visualizer, &m, &scene, |_, _, _| {}).unwrap();
+        }
+        println!("the line takes {:?}", started.elapsed() / 100);
+        let file = std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT");
+        crate::still::write_png(file.as_ref(), w as u32, h as u32, w as u32 * 4, sheet.as_flattened()).unwrap();
     }
 }

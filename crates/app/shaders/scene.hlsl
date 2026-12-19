@@ -19,7 +19,7 @@
 struct Op { uint kind; uint mode; float2 used; float4 a; float4 b; float4 c; float4 d; };
 
 cbuffer Layer : register(b0) {
-    float4 corners[4];  // xy on this screen, -1..1: top left, top right, bottom left, bottom right
+    float4 corners[4];  // xyw on this screen, -1..1 once divided by w: top left, top right, bottom left, bottom right
     float2 at;          // where in the texture the picture starts
     uint count;
     uint blend;
@@ -45,7 +45,7 @@ V vs_layer(uint id : SV_VertexID) {
     uint at = id < 3 ? id : 6 - id; // two triangles: 0 1 2, 3 2 1
     V v;
     v.uv = float2(at & 1, at >> 1);
-    v.pos = float4(corners[at].xy, 0, 1);
+    v.pos = float4(corners[at].xy, 0, corners[at].w);
     return v;
 }
 
@@ -217,8 +217,8 @@ float4 look(float2 uv, uint half) {
     uv = saturate(uv);
     float4 c;
     if (from_behind) {
-        float2 p = corners[0].xy + uv.x * (corners[1].xy - corners[0].xy) + uv.y * (corners[2].xy - corners[0].xy);
-        c = float4(behind.SampleLevel(smp, p * float2(0.5, -0.5) + 0.5, 0).rgb, 1);
+        float4 p = corners[0] + uv.x * (corners[1] - corners[0]) + uv.y * (corners[2] - corners[0]);
+        c = float4(behind.SampleLevel(smp, p.xy / p.w * float2(0.5, -0.5) + 0.5, 0).rgb, 1);
     } else {
         c = image.SampleLevel(smp, at + uv.x * axes.xy + uv.y * axes.zw, 0);
         c = grey == 1 ? c.rrrg : grey == 2 ? float4(c.rrr, 1) : c;

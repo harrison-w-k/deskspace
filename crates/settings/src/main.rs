@@ -7,8 +7,8 @@ mod workshop;
 
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, Rect, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{City, EFFECTS, Follow, PHONE_PORT},
-    http, layout, monitor, placed_monitors, secret, startup,
+    config::{City, EFFECTS, Follow, Look, PHONE_PORT, Position},
+    http, layout, monitor, place, placed_monitors, secret, startup,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, DragValue, FontId, Key, Panel, RichText, Sense, Slider, Stroke, StrokeKind,
@@ -27,6 +27,7 @@ const WARN: Color32 = Color32::from_rgb(240, 170, 90);
 enum Tab {
     Screens,
     Wallpaper,
+    Colors,
     Widgets,
 }
 
@@ -101,17 +102,18 @@ fn style(s: &mut egui::Style) {
 impl Settings {
     fn new() -> Self {
         let config = Config::load();
+        let mons = placed_monitors(&config);
         let (found, finding) = channel();
         std::thread::spawn(move || found.send(workshop::installed()));
         Self {
             workshop: vec![],
             finding,
             tab: Tab::Screens,
-            mons: placed_monitors(&config),
+            picked: main_screen(&mons),
+            mons,
             saved: config.clone(),
             changed_at: None,
             error: None,
-            picked: 0,
             startup: startup::enabled(),
             running: system::app_running(MAIN_CLASS),
             checked: Instant::now(),
@@ -164,12 +166,36 @@ impl Settings {
         if moved {
             self.keep_layout();
         }
+        ui.horizontal(|ui| {
+            let m = &mut self.mons[self.picked];
+            let mut changed = false;
+            for (label, value, most, hint) in [
+                ("turned", &mut m.angle.turn, 60.0, "Above 0, its right edge is nearer to you. Below 0, its left edge is"),
+                ("tilted back", &mut m.angle.tilt, 60.0, "Above 0, its top leans away from you, like a laptop's"),
+                ("leaning", &mut m.angle.lean, 90.0, "Above 0, it is turned clockwise on the wall"),
+            ] {
+                ui.label(label).on_hover_text(hint);
+                let field = DragValue::new(value).range(-most..=most).speed(0.2).max_decimals(1).suffix("°");
+                changed |= ui.add(field).on_hover_text(hint).changed();
+            }
+            if changed {
+                self.config.angles.insert(m.key.clone(), m.angle);
+            }
+        });
+        quiet(
+            ui,
+            "Angles make the wallpaper line up for someone about 60 cm in front of the middle of all screens. The green \
+             outline is what an angled screen shows from there.",
+        );
         if ui
             .button("Start over")
             .on_hover_text("Uses Little Big Mouse's saved layout for these screens, or a guess from Windows")
             .clicked()
         {
             self.config.layouts.remove(&monitor::set_key(&self.mons));
+            for m in &self.mons {
+                self.config.angles.remove(&m.key);
+            }
             self.mons = placed_monitors(&self.config);
         }
         ui.separator();
@@ -221,6 +247,16 @@ impl Settings {
             };
             text(-9.0, m.name.clone(), 14.0, Color32::WHITE);
             text(9.0, format!("{} x {}", m.px.w, m.px.h), 12.0, QUIET);
+            if m.angle != Default::default() {
+                let seen = layout::canvas(&self.mons);
+                let eye = [seen.x + seen.w / 2.0, seen.y + seen.h / 2.0, layout::DISTANCE];
+                let glass = layout::glass(m.mm, m.angle, eye);
+                let outline = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|p| {
+                    let [x, y] = layout::through(&glass, p);
+                    rect.min + vec2(x as f32 * rect.width(), y as f32 * rect.height())
+                });
+                paint.add(egui::Shape::closed_line(outline.to_vec(), Stroke::new(1.5, ACCENT)));
+            }
 
             let mut by = Vec2::ZERO;
             if r.dragged() {
@@ -388,8 +424,143 @@ impl Settings {
         }
     }
 
+    fn pick_screen(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Screen");
+            for (i, m) in self.mons.iter().enumerate() {
+                ui.selectable_value(&mut self.picked, i, &m.name);
+            }
+        });
+    }
+
+    fn colors(&mut self, ui: &mut Ui) {
+        heading(
+            ui,
+            "Colors",
+            "Make the wallpaper match from screen to screen. Only the wallpaper changes, not your apps or the screen itself.",
+        );
+        self.pick_screen(ui);
+        let ours = self.config.wallpaper != Wallpaper::Windows;
+        if !ours {
+            ui.label(RichText::new("These need a wallpaper from the Wallpaper tab. Windows' own is never changed.").color(WARN));
+        }
+        let key = self.mons[self.picked].key.clone();
+        let before = self.config.colors.get(&key).copied().unwrap_or_default();
+        let mut look = before;
+        ui.add_enabled_ui(ours, |ui| {
+            egui::Grid::new("colors").spacing(vec2(16.0, 10.0)).show(ui, |ui| {
+                for (name, value, less, more) in [
+                    ("Brightness", &mut look.brightness, "darker", "brighter"),
+                    ("Contrast", &mut look.contrast, "softer", "harder"),
+                    ("Saturation", &mut look.saturation, "greyer", "richer"),
+                    ("Warmth", &mut look.warmth, "bluer", "more orange"),
+                    ("Tint", &mut look.tint, "greener", "pinker"),
+                ] {
+                    let label = ui.label(name).id;
+                    quiet(ui, less);
+                    // In hundredths, so it is easy to set the same on two screens.
+                    let mut percent = (*value * 100.0).round();
+                    if ui.add(Slider::new(&mut percent, -100.0..=100.0).step_by(1.0)).labelled_by(label).changed() {
+                        *value = percent / 100.0;
+                    }
+                    quiet(ui, more);
+                    ui.end_row();
+                }
+            });
+            if ui.add_enabled(look != Look::default(), egui::Button::new("Reset this screen")).clicked() {
+                look = Look::default();
+            }
+        });
+        if look != before {
+            self.config.colors.insert(key, look);
+        }
+        quiet(ui, "The wallpaper follows when you let go of a slider. Start with the screen you like least.");
+    }
+
+    /// The picked screen with its widgets, to drag them where they belong.
+    fn arrange(&mut self, ui: &mut Ui) {
+        let m = &self.mons[self.picked];
+        let most = vec2(ui.available_width(), 400.0);
+        let k = (most.x / m.px.w as f32).min(most.y / m.px.h as f32);
+        let (area, _) = ui.allocate_exact_size(vec2(m.px.w as f32, m.px.h as f32) * k, Sense::hover());
+        let paint = ui.painter_at(area);
+        paint.rect(area, 6.0, ui.visuals().extreme_bg_color, Stroke::new(1.0, Color32::from_rgb(90, 98, 120)), StrokeKind::Inside);
+        let mut here: Vec<_> = place::widgets(&self.config, &self.mons, place::full_size)
+            .into_iter()
+            .filter(|(_, on, _)| *on == self.picked)
+            .map(|(kind, _, at)| {
+                let corner = vec2((at.x - m.px.x) as f32, (at.y - m.px.y) as f32) * k;
+                (kind, egui::Rect::from_min_size(area.min + corner, vec2(at.w as f32, at.h as f32) * k))
+            })
+            .collect();
+        // It is as wide as the screen, so it goes under the others.
+        here.sort_by_key(|(kind, _)| *kind != WidgetKind::Visualizer);
+        let mut moved = None;
+        for &(kind, rect) in &here {
+            let r = ui.interact(rect, ui.scope_id().with(("widget", kind.label())), Sense::click_and_drag());
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, kind.label()));
+            let held = r.dragged() || r.hovered() || r.has_focus();
+            let fill = if held { Color32::from_rgb(38, 78, 72) } else { Color32::from_rgb(38, 44, 60) };
+            paint.rect(rect, 3.0, fill.gamma_multiply(0.8), Stroke::new(1.0, if held { ACCENT } else { QUIET }), StrokeKind::Inside);
+            let font = FontId::proportional(11.0);
+            if kind == WidgetKind::Goodnight {
+                // Too small to write in.
+                let beside = rect.right_center() + vec2(4.0, 0.0);
+                paint.text(beside, Align2::LEFT_CENTER, kind.label(), font, QUIET);
+            } else {
+                let inside = paint.with_clip_rect(rect);
+                inside.text(rect.center(), Align2::CENTER_CENTER, kind.label(), font, Color32::WHITE);
+            }
+            let mut by = r.drag_delta();
+            if r.has_focus() {
+                // Arrow keys move the focused widget, one point of this picture at a time.
+                for (key, step) in [
+                    (Key::ArrowLeft, vec2(-1.0, 0.0)),
+                    (Key::ArrowRight, vec2(1.0, 0.0)),
+                    (Key::ArrowUp, vec2(0.0, -1.0)),
+                    (Key::ArrowDown, vec2(0.0, 1.0)),
+                ] {
+                    by += step * ui.input(|i| i.num_presses(key)) as f32;
+                }
+            }
+            if by == Vec2::ZERO && !r.drag_stopped() {
+                continue;
+            }
+            // From the saved place, not the one rounded to pixels, or slow drags would creep.
+            let put = place::chosen(&self.config, kind).filter(|p| p.monitor == m.key);
+            let from = put.map_or(rect.min - area.min, |p| vec2(p.x as f32 * area.width(), p.y as f32 * area.height()));
+            let to = from + by;
+            let mut at = Rect { x: to.x as f64, y: to.y as f64, w: rect.width() as f64, h: rect.height() as f64 };
+            let all = Rect { x: 0.0, y: 0.0, w: area.width() as f64, h: area.height() as f64 };
+            if r.drag_stopped() {
+                let mut others = vec![all];
+                others.extend(here.iter().filter(|(k, _)| *k != kind).map(|(_, r)| Rect {
+                    x: (r.min.x - area.min.x) as f64,
+                    y: (r.min.y - area.min.y) as f64,
+                    w: r.width() as f64,
+                    h: r.height() as f64,
+                }));
+                snap(&mut at, &others);
+            }
+            let x = at.x.clamp(0.0, (all.w - at.w).max(0.0)) / all.w;
+            let y = at.y.clamp(0.0, (all.h - at.h).max(0.0)) / all.h;
+            moved = Some((kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y }));
+        }
+        if let Some((kind, place)) = moved {
+            self.config.widgets.insert(kind, place.assigned.clone());
+            self.config.places.insert(kind, place);
+        }
+    }
+
     fn widgets(&mut self, ui: &mut Ui) {
-        heading(ui, "Widgets", "Drag a widget on the desktop to move it. Choosing a screen here puts it back in the column.");
+        heading(
+            ui,
+            "Widgets",
+            "Drag widgets to where they belong on each screen. On the desktop they stay put. Choosing another screen \
+             below moves a widget there, into a column on the right.",
+        );
+        self.pick_screen(ui);
+        self.arrange(ui);
         let name_of = |key: &Option<String>| match key {
             None => "Main screen".to_string(),
             Some(k) => self.mons.iter().find(|m| m.key == *k).map_or("Not connected".into(), |m| m.name.clone()),
@@ -405,6 +576,7 @@ impl Settings {
                     }
                 }
                 if let Some(at) = self.config.widgets.get_mut(&kind) {
+                    let before = at.clone();
                     egui::ComboBox::from_id_salt(kind.label()).selected_text(name_of(at)).width(190.0).show_ui(
                         ui,
                         |ui| {
@@ -414,6 +586,9 @@ impl Settings {
                             }
                         },
                     );
+                    if *at != before {
+                        self.picked = self.mons.iter().position(|m| at.as_ref().map_or(m.primary, |k| m.key == *k)).unwrap_or(0);
+                    }
                 }
                 ui.end_row();
             }
@@ -561,7 +736,7 @@ impl eframe::App for Settings {
             let now = monitor::connected();
             if monitor::set_key(&now) != monitor::set_key(&self.mons) && !now.is_empty() {
                 self.mons = placed_monitors(&self.config);
-                self.picked = 0;
+                self.picked = main_screen(&self.mons);
             }
         }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
@@ -569,7 +744,7 @@ impl eframe::App for Settings {
         Panel::top("tabs").show(ui, |ui| {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                for (tab, name) in [(Tab::Screens, "Screens"), (Tab::Wallpaper, "Wallpaper"), (Tab::Widgets, "Widgets")] {
+                for (tab, name) in [(Tab::Screens, "Screens"), (Tab::Wallpaper, "Wallpaper"), (Tab::Colors, "Colors"), (Tab::Widgets, "Widgets")] {
                     ui.selectable_value(&mut self.tab, tab, RichText::new(name).size(16.0));
                 }
             });
@@ -596,6 +771,7 @@ impl eframe::App for Settings {
                 _ if self.mons.is_empty() => quiet(ui, "Windows reports no screens right now."),
                 Tab::Screens => self.screens(ui),
                 Tab::Wallpaper => self.wallpaper(ui),
+                Tab::Colors => self.colors(ui),
                 Tab::Widgets => self.widgets(ui),
             });
         });
@@ -623,6 +799,10 @@ fn heading(ui: &mut Ui, title: &str, text: &str) {
     ui.heading(title);
     quiet(ui, text);
     ui.add_space(4.0);
+}
+
+fn main_screen(mons: &[Monitor]) -> usize {
+    mons.iter().position(|m| m.primary).unwrap_or(0)
 }
 
 fn quiet(ui: &mut Ui, text: &str) {
@@ -702,5 +882,63 @@ mod tests {
         assert_eq!(parse_cities(body).unwrap()[0].name, "London, England, UK");
         assert!(parse_cities(b"{}").unwrap().is_empty());
         assert!(parse_cities(b"<html>").is_err());
+    }
+
+    #[test]
+    fn dragging_a_widget_places_it_on_that_screen() {
+        let mon = |key: &str, x, primary| Monitor {
+            key: key.into(),
+            name: key.into(),
+            path: String::new(),
+            px: deskspace_core::Px { x, y: 0, w: 2000, h: 1000 },
+            mm: Rect { x: 0.0, y: 0.0, w: 400.0, h: 200.0 },
+            angle: Default::default(),
+            primary,
+            scale: 1.0,
+        };
+        let mut s = Settings::new();
+        s.mons = vec![mon("main", 0, true), mon("side", 2000, false)];
+        s.picked = 0;
+        s.config = Config { widgets: [(WidgetKind::Clock, None)].into(), ..Default::default() };
+        let ctx = egui::Context::default();
+        // 600 points wide, so one point is 1/600 of the screen.
+        let frame = |s: &mut Settings, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut corner = pos2(0.0, 0.0);
+            let mut out = ctx.run_ui(input, |ui| {
+                corner = ui.cursor().min;
+                ui.set_max_width(600.0);
+                s.arrange(ui);
+            });
+            out.textures_delta.clear();
+            corner
+        };
+        let corner = frame(&mut s, vec![]);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // The clock starts in the column: 24 from the right and the top.
+        let wide = 600.0 / 2000.0;
+        let grab = corner + vec2(1800.0, 60.0) * wide;
+        frame(&mut s, vec![egui::Event::PointerMoved(grab)]);
+        frame(&mut s, vec![button(grab, true)]);
+        assert!(s.config.places.is_empty(), "a click alone moves nothing");
+        for i in 1..=20 {
+            frame(&mut s, vec![egui::Event::PointerMoved(grab + vec2(-12.0, 5.0) * i as f32)]);
+        }
+        let to = grab + vec2(-240.0, 100.0);
+        frame(&mut s, vec![button(to, false)]);
+        let p = s.config.places[&WidgetKind::Clock].clone();
+        assert_eq!((p.monitor.as_str(), p.assigned.as_deref()), ("main", Some("main")));
+        assert!((p.x - (1676.0 / 2000.0 - 240.0 / 600.0)).abs() < 0.01, "{p:?}");
+        assert!((p.y - (24.0 / 1000.0 + 100.0 / 300.0)).abs() < 0.01, "{p:?}");
+        assert_eq!(place::widgets(&s.config, &s.mons, place::full_size)[0].2.x, (p.x * 2000.0) as i32);
     }
 }

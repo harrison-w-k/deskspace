@@ -9,9 +9,9 @@ use crate::{
 use chrono::{Local, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Follow, Phone, Position},
-     layout::Zone,
-    placed_monitors, secret,
+    config::{Follow, Phone},
+    layout::{Px, Zone},
+    place, placed_monitors, secret,
 };
 use std::{
     cell::RefCell,
@@ -47,9 +47,8 @@ const WM_MEDIA_CHANGED: u32 = WM_APP + 4;
 const WM_BARS: u32 = WM_APP + 8;
 /// Something about power, the lock screen or the display changed. Posted, so it is never handled mid-change.
 const WM_SYSTEM: u32 = WM_APP + 5;
-/// A widget was clicked (lparam: where) or moved. wparam is its window.
+/// A widget was clicked (lparam: where). wparam is its window.
 const WM_CLICKED: u32 = WM_APP + 6;
-const WM_MOVED: u32 = WM_APP + 7;
 
 const TIMER_MINUTE: usize = 1;
 const TIMER_WATCH: usize = 2;
@@ -93,7 +92,8 @@ struct App {
     still: Option<Child>,
     player: Option<Child>,
     player_crashes: u32,
-    moving: u8,
+    /// Which monitors the player was last told to move on. None: tell it again.
+    moving: Option<u8>,
     all_covered_since: Option<Instant>,
     anchor: Option<HWND>,
     black: Vec<HWND>,
@@ -187,7 +187,7 @@ pub fn run() -> Result<()> {
             still: None,
             player: None,
             player_crashes: 0,
-            moving: 0,
+            moving: None,
             all_covered_since: None,
             anchor: None,
             black: vec![],
@@ -287,10 +287,20 @@ impl App {
 
     /// Starts over from the saved settings and the monitors connected now.
     fn rebuild(&mut self) {
-        self.config = Config::load();
-        self.mons = placed_monitors(&self.config);
-        self.player_crashes = 0;
-        self.stop_player();
+        let old = std::mem::replace(&mut self.config, Config::load());
+        let mons = placed_monitors(&self.config);
+        // Moving a widget or changing colours needn't interrupt a playing wallpaper.
+        let wall = |c: &Config| {
+            format!("{:?}", (&c.wallpaper, &c.framing, c.fps, c.follow, c.depth, &c.camera_on, &c.tracker))
+        };
+        let plays_on = old != self.config && mons == self.mons && wall(&old) == wall(&self.config);
+        self.mons = mons;
+        if plays_on {
+            self.moving = None; // told again, the player reads the colours again
+        } else {
+            self.player_crashes = 0;
+            self.stop_player();
+        }
         self.set_cursor();
 
         // Draw new stills only if something they show has changed.
@@ -300,7 +310,7 @@ impl App {
             }
             _ => None,
         };
-        let screens: Vec<_> = self.mons.iter().map(|m| (&m.path, m.px, m.mm)).collect();
+        let screens: Vec<_> = self.mons.iter().map(|m| (&m.path, m.px, m.mm, m.angle, self.config.colors.get(&m.key))).collect();
         let follows = self.config.follow != Follow::Nothing;
         let still_of =
             format!("{:?} {:?} {follows} {file:?} {screens:?}", self.config.wallpaper, self.config.framing);
@@ -314,12 +324,14 @@ impl App {
             self.state.still_of = still_of;
             let _ = self.state.save();
         }
-        unsafe {
-            if let Some(old) = self.anchor.take() {
-                let _ = DestroyWindow(old);
+        if !plays_on {
+            unsafe {
+                if let Some(old) = self.anchor.take() {
+                    let _ = DestroyWindow(old);
+                }
             }
+            self.anchor = desktop::anchor(&self.mons);
         }
-        self.anchor = desktop::anchor(&self.mons);
         if self.goodnight {
             self.blacken();
         }
@@ -352,7 +364,7 @@ impl App {
         self.listen();
         let play = self.animated()
             && !(self.battery || self.locked || self.display_off || self.goodnight || self.paused)
-            && self.still.is_none()
+            && (self.still.is_none() || self.player.is_some())
             && self.player_crashes < 3;
         if play {
             self.play();
@@ -421,14 +433,14 @@ impl App {
             self.all_covered_since = None;
             if self.player.is_none() {
                 self.player = helper("--player").stdin(Stdio::piped()).spawn().ok();
-                self.moving = 0;
+                self.moving = None;
             }
         }
-        if mask != self.moving
+        if self.moving != Some(mask)
             && let Some(pipe) = self.player.as_mut().and_then(|p| p.stdin.as_mut())
             && pipe.write_all(&[mask]).and_then(|_| pipe.flush()).is_ok()
         {
-            self.moving = mask;
+            self.moving = Some(mask);
         }
     }
 
@@ -485,14 +497,7 @@ impl App {
         }
         // Drawing needs fonts and Direct2D, which cost memory: only load them if there are widgets.
         self.painter = if self.config.widgets.is_empty() { None } else { Painter::new().ok() };
-        let primary = self.mons.iter().position(|m| m.primary).unwrap_or(0);
-        for (&kind, assigned) in &self.config.widgets {
-            let find = |key: &String| self.mons.iter().position(|m| m.key == *key);
-            let dragged = self.state.positions.get(&kind).filter(|p| p.assigned == *assigned);
-            let monitor = dragged
-                .and_then(|p| find(&p.monitor))
-                .or_else(|| assigned.as_ref().and_then(find))
-                .unwrap_or(primary);
+        for (kind, monitor, _) in self.places() {
             let made = unsafe {
                 CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -510,9 +515,7 @@ impl App {
                     None,
                 )
             };
-            if let Ok(hwnd) = made
-                && !self.mons.is_empty()
-            {
+            if let Ok(hwnd) = made {
                 self.widgets.push(Widget { kind, hwnd, monitor });
             }
         }
@@ -541,28 +544,17 @@ impl App {
         self.refresh();
     }
 
-    /// Where each widget goes: where it was dragged, or in a column down the right side.
+    /// Each widget, its monitor and its place.
+    fn places(&self) -> Vec<(WidgetKind, usize, Px)> {
+        place::widgets(&self.config, &self.mons, |kind, m| widgets::size(kind, &self.data, m))
+    }
+
     fn place_widgets(&self) {
-        let mut column = vec![24.0f32; self.mons.len()];
-        for w in &self.widgets {
-            let m = &self.mons[w.monitor];
-            let (dw, dh) = widgets::size(w.kind, &self.data);
-            let (pw, ph) = ((dw * m.scale) as i32, (dh * m.scale) as i32);
-            let dragged = self.state.positions.get(&w.kind).filter(|p| {
-                p.monitor == m.key && Some(&p.assigned) == self.config.widgets.get(&w.kind)
-            });
-            let (x, y) = match dragged {
-                Some(p) => (m.px.x + (p.x * m.px.w as f64) as i32, m.px.y + (p.y * m.px.h as f64) as i32),
-                None => {
-                    let y = column[w.monitor];
-                    column[w.monitor] += dh + 12.0;
-                    (m.px.right() - pw - (24.0 * m.scale) as i32, m.px.y + (y * m.scale) as i32)
+        for (kind, _, at) in self.places() {
+            if let Some(w) = self.widgets.iter().find(|w| w.kind == kind) {
+                unsafe {
+                    let _ = SetWindowPos(w.hwnd, None, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
-            };
-            let x = x.clamp(m.px.x, (m.px.right() - pw).max(m.px.x));
-            let y = y.clamp(m.px.y, (m.px.bottom() - ph).max(m.px.y));
-            unsafe {
-                let _ = SetWindowPos(w.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
         self.restack();
@@ -581,7 +573,7 @@ impl App {
             Scene { config: &self.config, data: &self.data, now: Local::now(), goodnight: self.goodnight };
         for w in &self.widgets {
             if only(w.kind) && (!self.goodnight || w.kind == WidgetKind::Goodnight) {
-                let _ = painter.paint(w.hwnd, w.kind, self.mons[w.monitor].scale, &scene);
+                let _ = painter.paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
             }
         }
     }
@@ -716,33 +708,6 @@ impl App {
             WidgetKind::Phone if self.config.phone.is_none() => open_settings(),
             _ => {}
         }
-    }
-
-    fn moved(&mut self, hwnd: HWND) {
-        let mut r = RECT::default();
-        if unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
-            return;
-        }
-        let center = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
-        let Some(w) = self.widgets.iter_mut().find(|w| w.hwnd == hwnd) else { return };
-        if let Some(i) = self.mons.iter().position(|m| m.px.contains(center)) {
-            w.monitor = i;
-        }
-        let (m, kind) = (&self.mons[w.monitor], w.kind);
-        let place = Position {
-            assigned: self.config.widgets.get(&kind).cloned().flatten(),
-            monitor: m.key.clone(),
-            x: (r.left - m.px.x) as f64 / m.px.w as f64,
-            y: (r.top - m.px.y) as f64 / m.px.h as f64,
-        };
-        self.state.positions.insert(kind, place);
-        let _ = self.state.save();
-        if kind == WidgetKind::Visualizer {
-            self.listener = None;
-            self.listen();
-        }
-        self.paint(|k| k == kind); // the monitor's scaling may differ
-        self.place_widgets();
     }
 
     // Tray
@@ -893,12 +858,14 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_MEDIA_CHANGED => drop(with_app(|a| a.read_media())),
             WM_BARS => drop(with_app(|a| {
                 if let Some(l) = &a.listener {
-                    a.data.bars = l.bars();
+                    // Eased, so the line swells instead of jumping.
+                    for (bar, new) in a.data.bars.iter_mut().zip(l.bars()) {
+                        *bar += (new - *bar) * 0.45;
+                    }
                     a.paint(|k| k == WidgetKind::Visualizer);
                 }
             })),
             WM_CLICKED => drop(with_app(|a| a.clicked(HWND(w.0 as _), l))),
-            WM_MOVED => drop(with_app(|a| a.moved(HWND(w.0 as _)))),
             WM_SYSTEM => {
                 with_app(|a| {
                     match w.0 as u32 {
@@ -942,23 +909,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
 
 unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
-        let main = || FindWindowW(&HSTRING::from(MAIN_CLASS), None).ok();
         match msg {
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
             WM_LBUTTONDOWN => {
-                let mut at = POINT::default();
-                let _ = GetCursorPos(&mut at);
-                if DragDetect(hwnd, at).as_bool() {
-                    // Let Windows move it, as if by a title bar.
-                    let _ = ReleaseCapture();
-                    SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
-                } else {
-                    let _ = PostMessageW(main(), WM_CLICKED, WPARAM(hwnd.0 as usize), l);
-                }
+                let main = FindWindowW(&HSTRING::from(MAIN_CLASS), None).ok();
+                let _ = PostMessageW(main, WM_CLICKED, WPARAM(hwnd.0 as usize), l);
                 return LRESULT(0);
-            }
-            WM_EXITSIZEMOVE => {
-                let _ = PostMessageW(main(), WM_MOVED, WPARAM(hwnd.0 as usize), LPARAM(0));
             }
             _ => {}
         }

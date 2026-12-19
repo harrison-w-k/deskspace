@@ -12,6 +12,8 @@ cbuffer Frame : register(b0) {
     float3 home;    // the viewer when nothing is followed
     float pad;
     float4 slack;   // xy: spare picture on each side, 0..1 of it
+    float4 glass[3]; // from a point of this monitor to the point of the flat wall seen through it
+    float4 look[3]; // this monitor's red, green and blue, from the picture's and 1
 };
 
 Texture2D image : register(t0);
@@ -27,6 +29,17 @@ V vs_main(uint id : SV_VertexID) {
     v.uv = float2((id << 1) & 2, id & 2);
     v.pos = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return v;
+}
+
+// What is seen through a point of this monitor, which may be turned.
+float2 through_glass(float2 uv) {
+    float3 p = float3(uv, 1);
+    return float2(dot(glass[0].xyz, p), dot(glass[1].xyz, p)) / dot(glass[2].xyz, p);
+}
+
+float4 looked(float3 c) {
+    float4 p = float4(saturate(c), 1);
+    return float4(dot(look[0], p), dot(look[1], p), dot(look[2], p), 1);
 }
 
 // How far things `d` mm behind the glass slide, in mm, for where the viewer is now. Nothing at home.
@@ -62,12 +75,12 @@ float2 through_depth(float2 uv, float2 far) {
 }
 
 float4 ps_image(V v) : SV_Target {
-    float2 uv = crop.xy + v.uv * crop.zw, by = picture_slide(has_depth ? 400 : 150);
-    return float4(image.SampleGrad(smp, has_depth ? through_depth(uv, by) : uv + by, ddx(uv), ddy(uv)).rgb, 1);
+    float2 uv = crop.xy + through_glass(v.uv) * crop.zw, by = picture_slide(has_depth ? 400 : 150);
+    return looked(image.SampleGrad(smp, has_depth ? through_depth(uv, by) : uv + by, ddx(uv), ddy(uv)).rgb);
 }
 
 float4 ps_video(V v) : SV_Target {
-    float2 uv = (crop.xy + v.uv * crop.zw + picture_slide(150)) * used;
+    float2 uv = (crop.xy + through_glass(v.uv) * crop.zw + picture_slide(150)) * used;
     float y = luma.SampleLevel(smp, float3(uv, 0), 0).r;
     float2 c = chroma.SampleLevel(smp, float3(uv, 0), 0).rg - 128.0 / 255.0;
     if (!full_range) {
@@ -77,7 +90,7 @@ float4 ps_video(V v) : SV_Target {
     float3 rgb = bt601
         ? float3(y + 1.402 * c.y, y - 0.344136 * c.x - 0.714136 * c.y, y + 1.772 * c.x)
         : float3(y + 1.5748 * c.y, y - 0.187324 * c.x - 0.468124 * c.y, y + 1.8556 * c.x);
-    return float4(saturate(rgb), 1);
+    return looked(rgb);
 }
 
 // Integer hash: float ones round differently for neighbouring cells, which shows as seams.
@@ -206,9 +219,10 @@ float3 room(float2 mm) {
 }
 
 float4 ps_effect(V v) : SV_Target {
-    float2 mm = place.xy + v.uv * place.zw;
+    float2 mm = place.xy + through_glass(v.uv) * place.zw;
     float3 col = effect == 0 ? aurora(mm) : effect == 1 ? starfield(mm) : effect == 2 ? rain(mm) : room(mm);
     // Dither, so dark gradients don't band.
-    col += (hash(v.pos.xy + 0.5) - 0.5) / 255;
-    return float4(saturate(col), 1);
+    float4 c = looked(col);
+    c.rgb += (hash(v.pos.xy + 0.5) - 0.5) / 255;
+    return c;
 }

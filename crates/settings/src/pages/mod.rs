@@ -1,0 +1,10 @@
+//! One file for each page. Each adds its part to `Settings`.
+
+mod colors;
+mod general;
+mod screens;
+mod sound;
+mod style;
+mod themes;
+mod wallpaper;
+mod widgets;

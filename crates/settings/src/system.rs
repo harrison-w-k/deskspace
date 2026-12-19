@@ -4,9 +4,9 @@ use eframe::egui::IconData;
 use std::{path::PathBuf, process::Command};
 use windows::{
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
-        Graphics::DirectWrite::*,
-        System::Com::*,
+        Foundation::{COLORREF, HWND, LPARAM, WPARAM},
+        Graphics::{DirectWrite::*, Dwm::*},
+        System::{Com::*, Registry::*, SystemInformation::GetLocalTime},
         UI::{
             Shell::{Common::COMDLG_FILTERSPEC, *},
             WindowsAndMessaging::*,
@@ -97,7 +97,7 @@ pub fn pick_file() -> Option<PathBuf> {
         dialog
             .SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Pictures and videos"), pszSpec: PCWSTR(all.as_ptr()) }])
             .ok()?;
-        dialog.Show(find(None, Some(super::TITLE))).ok()?;
+        dialog.Show(find(None, Some(crate::TITLE))).ok()?;
         let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let text = path.to_string().ok();
         CoTaskMemFree(Some(path.0.cast()));
@@ -105,6 +105,49 @@ pub fn pick_file() -> Option<PathBuf> {
     })
     .join()
     .ok()?
+}
+
+/// Gives the window's title bar the colour of the page below it. Windows 10 keeps its own.
+pub fn color_title_bar(title: &str, [r, g, b]: [u8; 3]) {
+    let Some(hwnd) = find(None, Some(title)) else { return };
+    let color = COLORREF(u32::from_le_bytes([r, g, b, 0]));
+    unsafe {
+        let size = size_of_val(&color) as u32;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, (&raw const color).cast(), size);
+    }
+}
+
+/// The colour chosen in Windows' settings, light enough to see, as the app uses it for its bars.
+pub fn accent() -> [u8; 3] {
+    let (mut color, mut size) = (0u32, 4);
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\DWM"),
+            w!("AccentColor"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut color).cast()),
+            Some(&mut size),
+        )
+    };
+    // Stored as alpha, blue, green, red.
+    let [r, g, b, _] = color.to_le_bytes();
+    if read.is_ok() { visible([r, g, b]) } else { [86, 204, 164] }
+}
+
+/// Mixes in white until the colour is about as bright as mid grey, which keeps its hue.
+pub fn visible(color: [u8; 3]) -> [u8; 3] {
+    let [r, g, b] = color.map(|c| c as f32);
+    let bright = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let white = ((128.0 - bright) / (255.0 - bright).max(1.0)).max(0.0);
+    [r, g, b].map(|c| (c + (255.0 - c) * white).round() as u8)
+}
+
+/// Year, month and day.
+pub fn today() -> (i32, u32, u32) {
+    let now = unsafe { GetLocalTime() };
+    (now.wYear as i32, now.wMonth as u32, now.wDay as u32)
 }
 
 /// This PC's address on Tailscale, if that is running, and on the network.

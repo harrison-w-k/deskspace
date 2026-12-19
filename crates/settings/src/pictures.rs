@@ -28,6 +28,8 @@ pub enum Art {
     /// In other colours: dark, middle and bright.
     Painted(Box<Art>, [[u8; 3]; 3]),
     Sample(Box<Sample>),
+    /// A font, and the pixels for each point.
+    Lettering(String, f32),
 }
 
 #[derive(Default)]
@@ -156,7 +158,8 @@ fn make(wic: &IWICImagingFactory, art: &Art, size: [u32; 2]) -> Result<ColorImag
             }
             Ok(image)
         }
-        Art::Sample(sample) => sample::draw(wic, sample, size),
+        Art::Sample(sample) => sample::draw(sample, size),
+        Art::Lettering(font, scale) => sample::lettering(wic, font, *scale, size),
     }
 }
 

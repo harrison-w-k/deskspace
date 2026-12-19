@@ -6,14 +6,17 @@ use crate::{
     desktop,
     gpu::effect_look,
     media, phone, spectrum, still, vitals, weather,
-    widgets::{self, COVER, Data, Painter, Scene},
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Face, Follow, Phone, Tone},
+    config::{Face, Follow, Phone, Style, Tone},
     layout::{Px, Zone},
     place, placed_monitors, secret,
+};
+use deskspace_widgets::{
+    self as widgets, COVER, Data, Painters, Scene,
+    data::{Limits, Weather},
 };
 use std::{
     cell::RefCell,
@@ -74,9 +77,9 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WIDGET_CLASS: PCWSTR = w!("DeskSpaceWidget");
 
 enum News {
-    Weather(std::result::Result<weather::Weather, String>),
+    Weather(std::result::Result<Weather, String>),
     Calendar(std::result::Result<calendar::Agenda, String>),
-    Claude(std::result::Result<claude::Limits, String>),
+    Claude(std::result::Result<Limits, String>),
     Media(Option<media::Media>),
     Phone(u8),
     Vitals(vitals::Vitals),
@@ -111,7 +114,9 @@ struct App {
     display_off: bool,
     battery: bool,
     widgets: Vec<Widget>,
-    painter: Option<Painter>,
+    painters: Option<Painters>,
+    /// The highlight colours they were made with.
+    tones: Vec<u32>,
     data: Data,
     /// The day the widgets were last painted for.
     day: NaiveDate,
@@ -213,7 +218,8 @@ pub fn run() -> Result<()> {
             display_off: false,
             battery: on_battery(),
             widgets: vec![],
-            painter: None,
+            painters: None,
+            tones: vec![],
             day: Local::now().date_naive(),
             due: BTreeMap::new(),
             listener: None,
@@ -544,9 +550,15 @@ impl App {
         }
     }
 
-    /// The highlight colour.
-    fn tone(&self) -> u32 {
-        match self.config.style.tone {
+    /// How the widgets look: all of them, and each that differs.
+    fn looks(&self) -> Vec<Style> {
+        let own = self.config.looks.keys().filter(|k| self.config.widgets.contains_key(k));
+        [self.config.style.clone()].into_iter().chain(own.map(|&k| self.config.look(k))).collect()
+    }
+
+    /// The highlight colour of a look.
+    fn tone(&self, look: &Style) -> u32 {
+        match look.tone {
             Tone::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
             Tone::Wallpaper if self.tone.1.is_some() => widgets::visible(self.tone.1.unwrap_or_default()),
             _ => widgets::accent(),
@@ -556,7 +568,7 @@ impl App {
     /// Finds the wallpaper's colour, if that is wanted and the picture is another one than before.
     fn look_at_wallpaper(&self) {
         let main = self.mons.iter().find(|m| m.primary).or(self.mons.first());
-        let Some(main) = main.filter(|_| self.config.style.tone == Tone::Wallpaper) else { return };
+        let Some(main) = main.filter(|_| self.looks().iter().any(|l| l.tone == Tone::Wallpaper)) else { return };
         let (post, main, known) = (self.post(), main.path.clone(), self.tone.0.clone());
         background(move || {
             if let Ok(file) = still::shown(&main)
@@ -568,12 +580,12 @@ impl App {
         });
     }
 
-    /// Takes on the highlight colour, if it is another one now.
+    /// Takes on the highlight colours, if they are others now.
     fn recolor(&mut self) {
-        let tone = self.tone();
-        if tone != self.data.accent && self.painter.is_some() {
-            self.data.accent = tone;
-            self.painter = Painter::new(&self.config.style, tone).ok();
+        let tones: Vec<u32> = self.looks().iter().map(|l| self.tone(l)).collect();
+        if tones != self.tones && self.painters.is_some() {
+            self.painters = Painters::new(&self.config, |l| self.tone(l)).ok();
+            self.tones = tones;
         }
     }
 
@@ -680,7 +692,6 @@ impl App {
 
     fn build_widgets(&mut self) {
         (self.listener, self.vitals) = (None, None); // their monitors may have changed
-        self.data.accent = self.tone();
         self.look_at_wallpaper();
         for w in self.widgets.drain(..) {
             unsafe {
@@ -688,8 +699,9 @@ impl App {
             }
         }
         // Drawing needs fonts and Direct2D, which cost memory: only load them if there are widgets.
-        self.painter = if self.config.widgets.is_empty() { None } else { Painter::new(&self.config.style, self.data.accent).ok() };
-        self.data.note_height = self.painter.as_ref().map_or(0.0, |p| p.note_height(&self.config.note));
+        self.painters = if self.config.widgets.is_empty() { None } else { Painters::new(&self.config, |l| self.tone(l)).ok() };
+        self.tones = self.looks().iter().map(|l| self.tone(l)).collect();
+        self.data.note_height = self.painters.as_ref().map_or(0.0, |p| p.of(WidgetKind::Note).note_height(&self.config.note));
         for (kind, monitor, _) in self.places() {
             let made = unsafe {
                 CreateWindowExW(
@@ -761,12 +773,12 @@ impl App {
     }
 
     fn paint(&self, only: impl Fn(WidgetKind) -> bool) {
-        let Some(painter) = &self.painter else { return };
+        let Some(painters) = &self.painters else { return };
         let scene =
             Scene { config: &self.config, data: &self.data, now: Local::now(), goodnight: self.goodnight, seconds: self.ticking };
         for w in &self.widgets {
             if only(w.kind) && (!self.goodnight || w.kind == WidgetKind::Goodnight) {
-                let _ = painter.paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
+                let _ = painters.of(w.kind).paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
             }
         }
     }
@@ -852,7 +864,7 @@ impl App {
                     *due = (*due).min(Instant::now() + wait);
                 }
                 // A failed look-up leaves the last answer up, until a reset makes it wrong.
-                let holds = |l: &claude::Limits| l.next_reset().is_some_and(|t| t > Local::now());
+                let holds = |l: &Limits| l.next_reset().is_some_and(|t| t > Local::now());
                 if c.is_ok() || !matches!(&self.data.claude, Some(Ok(l)) if holds(l)) {
                     self.data.claude = Some(c);
                 }
@@ -919,7 +931,7 @@ impl App {
         match w.kind {
             WidgetKind::Goodnight => self.set_goodnight(!self.goodnight),
             WidgetKind::Media => {
-                if let Some(command) = widgets::media_button(x, y) {
+                if let Some(command) = widgets::media_button(self.config.look(w.kind).align, x, y) {
                     background(move || media::send(command));
                 }
             }

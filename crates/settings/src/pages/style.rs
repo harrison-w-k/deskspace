@@ -1,8 +1,5 @@
-use crate::{Settings, looks, ui};
-use deskspace_core::{
-    WidgetKind,
-    config::{Card, Ink, Style, Tone, Weight},
-};
+use crate::{Settings, dress, looks, ui};
+use deskspace_core::{WidgetKind, config::{Face, Style}};
 use eframe::egui::{self, Rect, Sense, Ui, vec2};
 
 impl Settings {
@@ -28,8 +25,7 @@ impl Settings {
         }
         let wide = across.clamp(1, 3) as f32 * (column + gap) - gap;
         let mut sample = self.sample(&self.config.style, k, parts);
-        sample.seconds = false;
-        sample.face = deskspace_core::config::Face::Digital;
+        (sample.config.face, sample.config.clock_seconds) = (Face::Digital, false);
         self.paint_sample(ui, "style sample", Rect::from_center_size(rect.center(), vec2(wide, 164.0) * k), sample);
         ui.add_space(12.0);
     }
@@ -38,6 +34,12 @@ impl Settings {
         let fonts = self.fonts().clone();
         let ready: Vec<_> =
             looks::styles().into_iter().filter(|(_, s)| s.font.as_ref().is_none_or(|f| fonts.contains(f))).collect();
+        let own: Vec<_> = self.config.looks.keys().map(|k| k.label()).collect();
+        if !own.is_empty() {
+            let text = format!("Some of this is different for: {}. The Widgets page has their own settings.", own.join(", "));
+            ui::quiet(ui, text);
+            ui.add_space(6.0);
+        }
         ui::card(ui, "Ready-made", "", |ui| {
             ui::grid(ui, ready, 136.0, |ui, wide, (name, style)| self.style_tile(ui, wide, name, style));
         });
@@ -45,42 +47,17 @@ impl Settings {
         let before = self.config.style.clone();
         let mut s = before.clone();
         ui::card(ui, "Text", "", |ui| {
-            ui::row(ui, "Font", "", |ui| {
-                let shown = s.font.clone().unwrap_or("Windows' own".into());
-                ui::pick(ui, "font", &shown, 240.0, |ui| {
-                    ui.selectable_value(&mut s.font, None, "Windows' own");
-                    for name in &fonts {
-                        ui.selectable_value(&mut s.font, Some(name.clone()), name.as_str());
-                    }
-                });
-            });
-            ui::row(ui, "Weight", "", |ui| {
-                ui::choose(ui, &mut s.weight, &[(Weight::Light, "Light"), (Weight::Mixed, "Mixed"), (Weight::Bold, "Bold")])
-            });
-            ui::row(ui, "Color", "", |ui| {
-                let mut own = if let Ink::Own(c) = s.ink { c } else { [255, 236, 200] };
-                ui::choose(ui, &mut s.ink, &[(Ink::White, "White"), (Ink::Accent, "Accent"), (Ink::Own(own), "Yours")]);
-                if own_color(ui, &mut own) {
-                    s.ink = Ink::Own(own);
-                }
-            });
-            ui::row(ui, "Capitals", "", |ui| ui::toggle(ui, &mut s.capitals, "Capitals"));
-            ui::row(ui, "Blocky pixels", "Everything in large squares", |ui| ui::toggle(ui, &mut s.blocky, "Blocky pixels"));
-            ui::row(ui, "Shadow", "Keeps text readable on a bright wallpaper", |ui| ui::percent(ui, &mut s.shadow, 0.0..=100.0));
+            dress::align(ui, &mut s);
+            self.text_rows(ui, &mut s);
+            dress::shadow(ui, &mut s);
         });
-        ui::card(ui, "Highlights", "Bars, the sound line and whatever else stands out.", |ui| {
-            ui::row(ui, "Color", "", |ui| tone(ui, &mut s.tone));
-        });
-        ui::card(ui, "Cards", "What is behind each widget.", |ui| {
-            ui::row(ui, "Card", "", |ui| {
-                let cards = [(Card::None, "None"), (Card::Dark, "Dark"), (Card::Light, "Light"), (Card::Tinted, "Tinted"), (Card::Outline, "Outline")];
-                ui::choose(ui, &mut s.card, &cards)
-            });
-            ui.add_enabled_ui(s.card != Card::None, |ui| {
-                ui::row(ui, "How solid", "", |ui| ui::percent(ui, &mut s.card_alpha, 0.0..=100.0));
-                ui::row(ui, "Round corners", "", |ui| ui::slide32(ui, &mut s.corners, 0.0..=40.0, 1.0, ""));
-            });
-            ui::row(ui, "Whole widget", "Below 100% the wallpaper shows through everything", |ui| ui::percent(ui, &mut s.opacity, 20.0..=100.0));
+        ui::card(ui, "Highlights", "", |ui| dress::tone(ui, &mut s));
+        ui::card(ui, "Cards and borders", "What is behind and around each widget.", |ui| {
+            dress::card(ui, &mut s);
+            ui::line(ui);
+            dress::border(ui, &mut s);
+            ui::line(ui);
+            dress::opacity(ui, &mut s);
         });
         if s != before {
             self.config.style = s;
@@ -88,6 +65,8 @@ impl Settings {
     }
 
     fn style_tile(&mut self, ui: &mut Ui, wide: f32, name: &str, style: Style) {
+        // Where text goes is not part of a ready-made style.
+        let style = Style { align: self.config.style.align, ..style };
         let size = vec2(wide, (wide * 0.56).round());
         let chosen = self.config.style == style;
         let inner = ui.new_child(egui::UiBuilder::new());
@@ -96,25 +75,12 @@ impl Settings {
             let (w, h) = (244.0, 92.0);
             let k = ((rect.width() - 20.0) / w).min((rect.height() - 20.0) / h);
             let mut sample = self.sample(&style, k, vec![(WidgetKind::Clock, [0.0, 0.0, w, h])]);
-            (sample.face, sample.seconds) = (deskspace_core::config::Face::Digital, false);
+            (sample.config.face, sample.config.clock_seconds) = (Face::Digital, false);
             self.paint_sample(&inner, &format!("style {name}"), Rect::from_center_size(rect.center(), vec2(w, h) * k), sample);
         });
         if r.clicked() {
             self.config.style = style;
         }
-    }
-}
-
-/// A colour of one's own. Returns whether it was changed.
-fn own_color(ui: &mut Ui, color: &mut [u8; 3]) -> bool {
-    ui.name_inputs("Your color", |ui| ui.color_edit_button_srgb(color)).on_hover_text("A color of your own").changed()
-}
-
-fn tone(ui: &mut Ui, tone: &mut Tone) {
-    let mut own = if let Tone::Own(c) = *tone { c } else { [120, 200, 255] };
-    ui::choose(ui, tone, &[(Tone::Windows, "Windows' accent"), (Tone::Wallpaper, "From the wallpaper"), (Tone::Own(own), "Yours")]);
-    if own_color(ui, &mut own) {
-        *tone = Tone::Own(own);
     }
 }
 

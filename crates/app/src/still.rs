@@ -5,6 +5,7 @@ use crate::{
     gpu::{EFFECT_START, Gpu, Part, Source, made},
     view,
 };
+use deskspace_widgets::write_png;
 use deskspace_core::{Config, Monitor, State, Wallpaper, config, placed_monitors};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,7 +16,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE},
+        Foundation::GENERIC_READ,
         Graphics::{Direct3D11::*, Dxgi::Common::*, Imaging::*},
         System::Com::*,
         UI::Shell::*,
@@ -205,28 +206,6 @@ fn striking(pixels: &[u8]) -> Option<u32> {
     let all = near(best, 0);
     let [r, g, b] = [1, 2, 3].map(|part| (near(best, part) / all.max(1e-6)) as u32);
     (all > 0.001 * pixels.len() as f32 / 4.0).then_some(r << 16 | g << 8 | b)
-}
-
-pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Result<()> {
-    unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-        let stream = wic.CreateStream()?;
-        stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
-        let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
-        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
-        let (mut frame, mut options) = (None, None);
-        encoder.CreateNewFrame(&mut frame, &mut options)?;
-        let frame = made(frame)?;
-        frame.Initialize(None)?;
-        frame.SetSize(w, h)?;
-        let mut format = GUID_WICPixelFormat24bppBGR;
-        frame.SetPixelFormat(&mut format)?;
-        // The encoder takes 24-bit rows; the GPU gives 32-bit ones.
-        let source = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, stride, pixels)?;
-        frame.WriteSource(&source, std::ptr::null())?;
-        frame.Commit()?;
-        encoder.Commit()
-    }
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! The calendar month, note, countdown and world clocks, and the parts of the vitals and weather that can be chosen.
 
 use super::*;
-use crate::weather;
+use crate::data;
 use chrono::{Datelike, NaiveDateTime, Offset, TimeZone};
 use deskspace_core::{config::{Vital, WorldClock}, place::NOTE_MOST};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER};
@@ -96,12 +96,12 @@ fn on_highlight(color: u32) -> u32 {
 
 impl Painter {
     pub(super) fn month(&self, s: &Scene, w: f32, h: f32) -> Result<()> {
-        let (today, accent) = (s.now.date_naive(), s.data.accent);
+        let (today, accent) = (s.now.date_naive(), self.tone);
         let first = today.with_day(1).unwrap_or(today);
         let start = week_start();
         let (before, rows) = weeks(first, start);
-        self.text(&today.format("%B").to_string(), (18.0, 9.0, 150.0, 22.0), 15.0, WHITE, 0.95, Style::Bold)?;
-        self.text(&today.format("%Y").to_string(), (w - 88.0, 9.0, 70.0, 22.0), 13.0, WHITE, 0.74, Style::Right)?;
+        let [month, year] = ["%B", "%Y"].map(|f| today.format(f).to_string());
+        self.pair((&month, 15.0, 0.95), (&year, 13.0, 0.74), 9.0, 22.0, w)?;
         let wide = (w - 24.0) / 7.0;
         let top = 54.0;
         let tall = ((h - top - 8.0) / rows as f32).min(34.0);
@@ -195,17 +195,21 @@ impl Painter {
         }
         for r in self.note_rows(&s.config.note)?.0 {
             let middle = r.y + ROW / 2.0;
+            // Its mark goes where the text goes.
+            let (before, room) = (r.x - 18.0, w - r.x - 16.0);
+            let wide = before + self.width(&r.text, 14.0, Style::Normal)?.min(room);
+            let by = (self.start(wide, 18.0, w) - 18.0).max(0.0);
             match r.mark {
                 Mark::None => {}
-                Mark::Point => self.round((20.0, middle - 2.0, 4.0, 4.0), 2.0, s.data.accent, 1.0)?,
-                Mark::Open => self.square((18.5, middle - 6.5, 13.0, 13.0))?,
+                Mark::Point => self.round((20.0 + by, middle - 2.0, 4.0, 4.0), 2.0, self.tone, 1.0)?,
+                Mark::Open => self.square((18.5 + by, middle - 6.5, 13.0, 13.0))?,
                 Mark::Done => {
-                    self.round((18.0, middle - 7.0, 14.0, 14.0), 3.5, s.data.accent, 1.0)?;
-                    self.icon("\u{E73E}", (18.0, middle - 7.0, 14.0, 14.0), 10.0, on_highlight(s.data.accent), 1.0)?;
+                    self.round((18.0 + by, middle - 7.0, 14.0, 14.0), 3.5, self.tone, 1.0)?;
+                    self.icon("\u{E73E}", (18.0 + by, middle - 7.0, 14.0, 14.0), 10.0, on_highlight(self.tone), 1.0)?;
                 }
             }
             let alpha = if r.done { 0.62 } else { 0.95 };
-            self.text(&r.text, (r.x, r.y, w - r.x - 16.0, ROW), 14.0, WHITE, alpha, Style::Normal)?;
+            self.text(&r.text, (r.x + by, r.y, room - by + 1.0, ROW), 14.0, WHITE, alpha, Style::Normal)?;
         }
         Ok(())
     }
@@ -230,22 +234,19 @@ impl Painter {
             _ => ((-days).to_string(), "days ago"),
         };
         let size = if large.len() > 3 { 38.0 } else { 52.0 };
-        let mut is = DWRITE_TEXT_METRICS::default();
-        unsafe { self.layout(&large, (1e6, 70.0), size, Style::Light)?.GetMetrics(&mut is)? };
-        let wide = is.width.ceil() + 4.0;
-        let alpha = if days < 0 { 0.7 } else { 0.96 };
-        self.text(&large, (18.0, 10.0, wide, 70.0), size, WHITE, alpha, Style::Light)?;
-        let x = 18.0 + wide + 8.0;
-        let right = |y: f32| (x, y, w - 18.0 - x, 20.0);
+        let wide = self.width(&large, size, Style::Light)?.ceil() + 4.0;
         let name = if c.name.trim().is_empty() { "Countdown" } else { c.name.trim() };
         let same_year = date.year() == today.year();
         let when = date.format(if same_year { "%a, %b %-d" } else { "%b %-d, %Y" }).to_string();
-        let y = if detail.is_empty() { 25.0 } else { 15.0 };
-        self.text(name, right(y), 14.0, WHITE, 0.95, Style::RightBold)?;
-        if !detail.is_empty() {
-            self.text(detail, right(35.0), 13.0, WHITE, 0.84, Style::Right)?;
-        }
-        self.text(&when, right(if detail.is_empty() { 45.0 } else { 54.0 }), 12.0, WHITE, 0.72, Style::Right)
+        let (top, low) = if detail.is_empty() { (25.0, 45.0) } else { (15.0, 54.0) };
+        let lines = [
+            (name, top, 14.0, 0.95, Style::Bold),
+            (detail, 35.0, 13.0, 0.84, Style::Normal),
+            (&when, low, 12.0, 0.72, Style::Normal),
+        ];
+        let by = self.beside(&lines, 18.0 + wide + 8.0, w)?;
+        let alpha = if days < 0 { 0.7 } else { 0.96 };
+        self.text(&large, (18.0 + by, 10.0, wide, 70.0), size, WHITE, alpha, Style::Light)
     }
 
     pub(super) fn world(&self, s: &Scene, w: f32) -> Result<()> {
@@ -258,10 +259,16 @@ impl Painter {
             let city = zone.rsplit('/').next().unwrap_or_default().replace('_', " ");
             let name = if name.trim().is_empty() { &city } else { name.trim() };
             let detail = there.as_ref().map_or("Unknown time zone", |t| &t.1);
-            self.text(name, (18.0, y + 2.0, w - 146.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
-            self.text(detail, (18.0, y + 20.0, w - 146.0, 17.0), 12.0, WHITE, 0.74, Style::Normal)?;
+            let half = if s.config.clock_24h { 0.0 } else { 26.0 };
+            let (room, end, bold, normal) = match self.look.align {
+                Align::Left => (w - 146.0, w - 18.0 - half, Style::Bold, Style::Normal),
+                // Names end and times start at the same line in every row.
+                Align::Center => (w / 2.0 - 16.0, w / 2.0 + 76.0, Style::RightBold, Style::Right),
+                Align::Right => (w - 146.0, w - 18.0 - half, Style::RightBold, Style::Right),
+            };
+            self.text(name, (18.0, y + 2.0, room, 20.0), 14.0, WHITE, 0.95, bold)?;
+            self.text(detail, (18.0, y + 20.0, room, 17.0), 12.0, WHITE, 0.74, normal)?;
             let Some((t, _)) = there else { continue };
-            let end = w - 18.0 - if s.config.clock_24h { 0.0 } else { 26.0 };
             let time = t.format(if s.config.clock_24h { "%H:%M" } else { "%-I:%M" }).to_string();
             self.text(&time, (end - 90.0, y + 4.0, 90.0, 32.0), 24.0, WHITE, 0.95, Style::Right)?;
             if !s.config.clock_24h {
@@ -277,7 +284,7 @@ impl Painter {
             None => format!("{load}%"),
         };
         for (i, row) in s.config.vitals.iter().enumerate() {
-            let tone = |percent| if percent >= 90 { NEARLY_OUT } else { s.data.accent };
+            let tone = |percent| if percent >= 90 { NEARLY_OUT } else { self.tone };
             let (name, value, percent, color) = match row {
                 Vital::Processor => ("Processor", with(v.cpu, v.cpu_temp), v.cpu, tone(v.cpu)),
                 Vital::Graphics => ("Graphics", with(v.gpu, v.gpu_temp), v.gpu, tone(v.gpu)),
@@ -297,7 +304,7 @@ impl Painter {
                 }
                 Vital::Network => {
                     let n = v.network.unwrap_or_default();
-                    ("Network", speeds(n.down, n.up), n.busy, s.data.accent)
+                    ("Network", speeds(n.down, n.up), n.busy, self.tone)
                 }
                 Vital::Battery => {
                     let b = v.battery.unwrap_or_default();
@@ -306,21 +313,18 @@ impl Painter {
                 }
             };
             let y = 8.0 + 37.0 * i as f32;
-            // The last three say more, and have short names.
-            let x = if *row >= Vital::Disk { 88.0 } else { 128.0 };
-            self.text(name, (18.0, y, x - 18.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
-            self.text(&value, (x, y, w - 18.0 - x, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
+            self.pair((name, 14.0, 0.95), (&value, 14.0, 0.95), y, 20.0, w)?;
             self.bar(y + 23.0, w, percent, color)?;
         }
         Ok(())
     }
 
-    pub(super) fn forecast(&self, days: &[weather::Day], w: f32) -> Result<()> {
+    pub(super) fn forecast(&self, days: &[data::Day], w: f32) -> Result<()> {
         let wide = (w - 24.0) / 4.0;
         for (i, d) in days.iter().take(4).enumerate() {
             let row = |y: f32, h: f32| (12.0 + wide * i as f32, y, wide, h);
             self.text(&d.date.format("%a").to_string(), row(86.0, 18.0), 12.0, WHITE, 0.76, Style::Center)?;
-            self.sky(weather::sky(d.code), (12.0 + wide * (i as f32 + 0.5) - 14.0, 106.0), 28.0, false)?;
+            self.sky(data::sky(d.code), (12.0 + wide * (i as f32 + 0.5) - 14.0, 106.0), 28.0, false)?;
             self.text(&format!("{}°", d.high), row(140.0, 18.0), 14.0, WHITE, 0.95, Style::Center)?;
             self.text(&format!("{}°", d.low), row(157.0, 18.0), 12.0, WHITE, 0.74, Style::Center)?;
         }
@@ -338,7 +342,7 @@ fn speeds(down: u32, up: u32) -> String {
     format!("↓ {}  ↑ {} {}", of(down), of(up), if down.max(up) < 1000 { "KB/s" } else { "MB/s" })
 }
 
-fn charge(b: crate::vitals::Battery) -> String {
+fn charge(b: data::Battery) -> String {
     let more = match b.left {
         _ if b.charging => "charging".into(),
         _ if b.plugged => "plugged in".into(),
@@ -352,10 +356,7 @@ fn charge(b: crate::vitals::Battery) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        vitals::{Battery, Disk, Network},
-        weather::{Day, Weather},
-    };
+    use crate::data::{Battery, Day, Disk, Network, Weather};
     use chrono_tz::America::Los_Angeles;
     use deskspace_core::{
         Px,
@@ -428,13 +429,12 @@ mod tests {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let look = std::env::var("DESKSPACE_STYLE").map_or_else(|_| Look::default(), |s| serde_json::from_str(&s).unwrap());
         let now = Local.with_ymd_and_hms(2026, 12, 18, 15, 20, 0).unwrap();
-        let painter = Painter::new(&look, accent()).unwrap();
+        let painter = Painter::new(&look, 0x4CC2FF).unwrap();
         let date = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
         let day = |d, code, high, low| Day { date: date(d), code, high, low };
         let next = vec![day(19, 0, 64, 48), day(20, 2, 61, 47), day(21, 63, 104, 88), day(22, 95, 52, -3)];
         let weather = Weather { now: 62, high: 66, low: 50, sky: "Partly cloudy", day: true, next };
         let mut data = Data {
-            accent: 0x4CC2FF,
             busy: [1, 3, 8, 10, 15, 17, 18, 20, 21, 23, 31].map(date).into(),
             weather: Some(Ok(weather)),
             vitals: Some(Vitals {
@@ -522,6 +522,6 @@ mod tests {
             }
         }
         let file = std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT");
-        crate::still::write_png(file.as_ref(), w as u32, h as u32, w as u32 * 4, sheet.as_flattened()).unwrap();
+        write_png(file.as_ref(), w as u32, h as u32, w as u32 * 4, sheet.as_flattened()).unwrap();
     }
 }

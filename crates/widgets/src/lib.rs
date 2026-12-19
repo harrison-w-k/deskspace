@@ -1,35 +1,44 @@
 //! Draws the widgets. Each is a small see-through window, painted only when its content changes.
 
-use crate::{
-    calendar::Event,
-    claude::{Limit, Limits},
-    figure::{self, Pixel},
-    media::{Command, Media},
-    spectrum::Bars,
-    vitals::Vitals,
-    weather::Weather,
-};
+pub mod data;
+mod example;
+mod extras;
+mod figure;
+
+use data::{Bars, Command, Event, Limit, Limits, Media, Vitals, Weather};
+use figure::Pixel;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
-use deskspace_core::{Config, Monitor, WidgetKind, config::{Card, Face, Ink, Phone, Style as Look, Weight}, place::{self, full_size}};
-use std::{cell::{Cell, RefCell}, f32::consts::PI};
+use deskspace_core::{
+    Config, Monitor, WidgetKind,
+    config::{Align, Card, Edge, Face, Ink, Phone, Style as Look, Weight},
+    place::{self, full_size},
+};
+pub use example::preview;
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    f32::consts::PI,
+    path::Path,
+};
 use windows::{
     Win32::{
-        Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
+        Foundation::{COLORREF, E_FAIL, GENERIC_WRITE, HWND, POINT, RECT, SIZE},
         Graphics::{
             Direct2D::{Common::*, *},
             DirectWrite::*,
             Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM,
             Gdi::*,
+            Imaging::*,
         },
-        System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        System::{
+            Com::{CLSCTX_INPROC_SERVER, CoCreateInstance},
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
+        },
         UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow},
     },
-    core::{HSTRING, PCWSTR, Result, w},
+    core::{HSTRING, Interface, PCWSTR, Result, w},
 };
 use windows_numerics::Vector2;
-
-#[path = "extras.rs"]
-mod extras;
 
 #[derive(Default)]
 pub struct Data {
@@ -46,11 +55,10 @@ pub struct Data {
     /// False when another program has the port.
     pub phone_listening: bool,
     pub vitals: Option<Vitals>,
-    /// The highlight colour.
-    pub accent: u32,
 }
 
 pub const COVER: f32 = 64.0;
+const BUTTON: f32 = 34.0;
 /// Stands for the chosen colour of text wherever something is drawn.
 const WHITE: u32 = 0xFFFFFF;
 const DARK: u32 = 0x16181D;
@@ -121,6 +129,10 @@ pub fn visible(color: u32) -> u32 {
     r << 16 | g << 8 | b
 }
 
+fn own([r, g, b]: [u8; 3]) -> u32 {
+    u32::from_be_bytes([0, r, g, b])
+}
+
 /// The same colour, no brighter than `most`.
 fn darker(color: u32, most: f32) -> u32 {
     let part = (most / bright(color).max(1.0)).min(1.0);
@@ -128,17 +140,22 @@ fn darker(color: u32, most: f32) -> u32 {
     r << 16 | g << 8 | b
 }
 
+/// Where the first of the three media buttons starts.
+fn buttons(align: Align) -> f32 {
+    match align {
+        Align::Left => 88.0,
+        Align::Center => 137.0,
+        Align::Right => 188.0,
+    }
+}
+
 /// The media button at a point of the widget.
-pub fn media_button(x: f32, y: f32) -> Option<Command> {
-    if y < 48.0 {
+pub fn media_button(align: Align, x: f32, y: f32) -> Option<Command> {
+    let x = x - buttons(align);
+    if y < 48.0 || x < 0.0 {
         return None;
     }
-    match x {
-        88.0..122.0 => Some(Command::Previous),
-        122.0..156.0 => Some(Command::Toggle),
-        156.0..190.0 => Some(Command::Next),
-        _ => None,
-    }
+    [Command::Previous, Command::Toggle, Command::Next].get((x / BUTTON) as usize).copied()
 }
 
 pub struct Painter {
@@ -155,6 +172,29 @@ pub struct Painter {
     round_ends: ID2D1StrokeStyle,
     /// The visualizer's bitmap, kept while it moves.
     canvas: RefCell<Option<Canvas>>,
+}
+
+/// One for each widget that looks different, and one for all others.
+pub struct Painters {
+    usual: Painter,
+    own: BTreeMap<WidgetKind, Painter>,
+}
+
+impl Painters {
+    /// `tone` tells the highlight colour of a look.
+    pub fn new(config: &Config, tone: impl Fn(&Look) -> u32) -> Result<Self> {
+        let usual = Painter::new(&config.style, tone(&config.style))?;
+        let shown = config.looks.keys().filter(|k| config.widgets.contains_key(k));
+        let dress = |&kind| {
+            let look = config.look(kind);
+            (kind, usual.dressed(&look, tone(&look)))
+        };
+        Ok(Self { own: shown.map(dress).collect(), usual })
+    }
+
+    pub fn of(&self, kind: WidgetKind) -> &Painter {
+        self.own.get(&kind).unwrap_or(&self.usual)
+    }
 }
 
 /// How solid a light card and an outline are. Below half they would be neither one thing nor the other, so the lower
@@ -232,12 +272,6 @@ impl Painter {
                 },
                 ..Default::default()
             })?;
-            let smooth = if look.blocky { D2D1_TEXT_ANTIALIAS_MODE_ALIASED } else { D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE };
-            target.SetTextAntialiasMode(smooth);
-            if look.blocky {
-                target.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
-            }
-            let fonts = ["Segoe UI Variable Text", "Segoe UI Variable Display"].map(|own| look.font.as_deref().unwrap_or(own).into());
             let ends = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
                 endCap: D2D1_CAP_STYLE_ROUND,
@@ -246,33 +280,46 @@ impl Painter {
                 miterLimit: 1.0,
                 ..Default::default()
             };
-            let mut look = look.clone();
-            (look.card_alpha, look.shadow) = (look.card_alpha.clamp(0.0, 1.0), look.shadow.clamp(0.0, 1.0));
-            (look.opacity, look.corners) = (look.opacity.clamp(0.2, 1.0), look.corners.max(0.0));
-            let ink = match look.ink {
-                Ink::White => WHITE,
-                Ink::Accent => tone,
-                Ink::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
-            };
-            // A faint light card over a dark wallpaper is still dark, so white stays the better colour there.
-            let light = look.card == Card::Light && solid(look.card_alpha) > 0.4;
-            let on_card = match look.ink {
-                Ink::White if light => DARK,
-                Ink::Accent if light => darker(tone, 80.0),
-                _ => ink,
-            };
-            Ok(Self {
-                target,
-                write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
-                fonts,
-                inks: [ink, on_card],
-                ink: Cell::new(ink),
-                tone,
-                look,
-                round_ends: factory.CreateStrokeStyle(&ends, None)?,
-                canvas: RefCell::new(None),
-            })
+            let write = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            Ok(Self::with(target, write, factory.CreateStrokeStyle(&ends, None)?, look, tone))
         }
+    }
+
+    /// The same for another look. Both draw on the same target, so it costs next to nothing.
+    pub fn dressed(&self, look: &Look, tone: u32) -> Self {
+        Self::with(self.target.clone(), self.write.clone(), self.round_ends.clone(), look, tone)
+    }
+
+    fn with(target: ID2D1DCRenderTarget, write: IDWriteFactory, round_ends: ID2D1StrokeStyle, look: &Look, tone: u32) -> Self {
+        let mut look = look.clone();
+        for part in [&mut look.card_alpha, &mut look.shadow, &mut look.border_alpha] {
+            *part = part.clamp(0.0, 1.0);
+        }
+        (look.opacity, look.corners) = (look.opacity.clamp(0.2, 1.0), look.corners.max(0.0));
+        (look.border, look.spacing) = (look.border.clamp(0.0, 8.0), look.spacing.clamp(-0.05, 0.3));
+        let name = |own: Option<&String>, usual: &str| HSTRING::from(own.map_or(usual, |f| f));
+        let fonts = [
+            name(look.font.as_ref(), "Segoe UI Variable Text"),
+            name(look.digits.as_ref().or(look.font.as_ref()), "Segoe UI Variable Display"),
+        ];
+        let ink = match look.ink {
+            Ink::White => WHITE,
+            Ink::Accent => tone,
+            Ink::Own(c) => own(c),
+        };
+        // A faint light card over a dark wallpaper is still dark, so white stays the better colour there.
+        let light = match look.card {
+            Card::Light => solid(look.card_alpha) > 0.4,
+            Card::Own(c) => bright(own(c)) > 150.0 && look.card_alpha > 0.4,
+            _ => false,
+        };
+        let on_card = match look.ink {
+            Ink::White if light => DARK,
+            Ink::Accent if light => darker(tone, 80.0),
+            _ => ink,
+        };
+        let (inks, ink) = ([ink, on_card], Cell::new(ink));
+        Self { target, write, fonts, inks, ink, tone, look, round_ends, canvas: RefCell::new(None) }
     }
 
     /// Paints a widget into its window.
@@ -299,7 +346,6 @@ impl Painter {
         })
     }
 
-    /// Draws a widget and hands it to `show`, with its size in pixels and the pixels themselves.
     fn draw(
         &self,
         kind: WidgetKind,
@@ -307,7 +353,18 @@ impl Painter {
         scene: &Scene,
         show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
     ) -> Result<()> {
-        let ((w, h), scale) = (size(scene.config, kind, scene.data, m), place::scale(scene.config, kind, m));
+        self.draw_at(kind, size(scene.config, kind, scene.data, m), place::scale(scene.config, kind, m), scene, show)
+    }
+
+    /// Draws a widget and hands it to `show`, with its size in pixels and the pixels themselves.
+    fn draw_at(
+        &self,
+        kind: WidgetKind,
+        (w, h): (f32, f32),
+        scale: f32,
+        scene: &Scene,
+        show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
+    ) -> Result<()> {
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         // Blocky widgets are drawn small, then every pixel becomes a square.
         let block = if self.look.blocky { (scale.round() as i32).max(1) } else { 1 };
@@ -328,26 +385,41 @@ impl Painter {
             let size = (w_small as usize, h_small as usize);
             figure::draw(drawn.pixels(), size, &scene.config.sound, &look, &scene.data.bars, seconds);
         } else {
-            let card = if kind == WidgetKind::Goodnight { Card::None } else { self.look.card };
+            // The goodnight button has one only if that was chosen for it, and never in the dark.
+            let bare = kind == WidgetKind::Goodnight && (scene.goodnight || !scene.config.looks.contains_key(&kind));
+            let (card, border) = if bare { (Card::None, 0.0) } else { (self.look.card, self.look.border) };
             self.ink.set(self.inks[(card != Card::None) as usize]);
             unsafe {
                 self.target.BindDC(drawn.dc, &RECT { left: 0, top: 0, right: drawn.w, bottom: drawn.h })?;
                 self.target.SetDpi(96.0 * scale, 96.0 * scale);
+                let (text, shapes) = if self.look.blocky {
+                    (D2D1_TEXT_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_ALIASED)
+                } else {
+                    (D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE)
+                };
+                self.target.SetTextAntialiasMode(text);
+                self.target.SetAntialiasMode(shapes);
                 self.target.BeginDraw();
                 self.target.Clear(Some(&D2D1_COLOR_F::default()));
                 let content = self.content(kind, (w, h), scene);
                 self.target.EndDraw(None, None).and(content)?;
             }
             // Nothing may shine in the dark.
-            let shade = if !scene.goodnight && bright(self.ink.get()) < 90.0 { WHITE } else { 0 };
+            let shade = match bright(self.ink.get()) {
+                _ if scene.goodnight => 0,
+                _ if self.look.glow => self.tone,
+                ..90.0 => WHITE,
+                _ => 0,
+            };
             // A card already does most of the work.
             let strength = match card {
                 _ if scene.goodnight => 0.0,
                 Card::None | Card::Outline => self.look.shadow,
+                _ if self.look.glow => self.look.shadow,
                 _ => self.look.shadow * 0.4,
             };
             let size = (w_small as usize, h_small as usize);
-            self.underlay(drawn.pixels(), size, scale, card, shade, strength);
+            self.underlay(drawn.pixels(), size, scale, (card, border), shade, strength);
         }
         if block == 1 {
             show(drawn.dc, (pw, ph), drawn.bits);
@@ -367,7 +439,15 @@ impl Painter {
     }
 
     /// Puts a soft shadow behind what is drawn, so it can be read on any wallpaper, and the card behind that.
-    fn underlay(&self, bits: &mut [Pixel], (w, h): (usize, usize), k: f32, card: Card, shade: u32, strength: f32) {
+    fn underlay(
+        &self,
+        bits: &mut [Pixel],
+        (w, h): (usize, usize),
+        k: f32,
+        (card, border): (Card, f32),
+        shade: u32,
+        strength: f32,
+    ) {
         // Two rounds of averaging nearby pixels, sideways and down, are close to a real blur.
         let there = |i: usize| bits.get(i).map_or(0, |p| p[3] as u16 * 64);
         let mut soft: Vec<u16> = (0..bits.len()).map(there).collect();
@@ -378,7 +458,7 @@ impl Painter {
                 *to = near.into_iter().map(there).max().unwrap_or(0).max(*to);
             }
         } else {
-            let reach = (2.3 * k).round().max(1.0) as usize;
+            let reach = (if self.look.glow { 4.0 } else { 2.3 } * k).round().max(1.0) as usize;
             let mut line = vec![0; w.max(h)];
             for _ in 0..2 {
                 for y in 0..h {
@@ -405,11 +485,21 @@ impl Painter {
         let (ink, fill) = (self.ink.get(), match card {
             Card::Light => 0xF7F8FA,
             Card::Tinted => darker(self.tone, 80.0),
+            Card::Own(c) => own(c),
             _ => 0x0E1014,
         });
         let inside = if card == Card::Outline { 0.0 } else { alpha };
         // A hairline around it, which is all there is of an outline.
-        let (thin, edge) = if card == Card::Outline { (1.5 * k, alpha) } else { (k, 0.1 * alpha) };
+        let (thin, edge) = match card {
+            _ if border > 0.0 => ((border * k).max(1.0), self.look.border_alpha),
+            Card::Outline => (1.5 * k, alpha),
+            _ => (k, 0.1 * alpha),
+        };
+        let line = match self.look.border_ink {
+            Edge::Accent if border > 0.0 => self.tone,
+            Edge::Own(c) if border > 0.0 => own(c),
+            _ => ink,
+        };
         let radius = (self.look.corners * k).min(w.min(h) as f32 / 2.0);
         for y in 0..h {
             for x in 0..w {
@@ -425,7 +515,7 @@ impl Painter {
                 if strength > 0.0 && y >= down {
                     under(shade, shadow[(soft[(y - down) * w + x] / 64) as usize]);
                 }
-                if alpha > 0.0 {
+                if alpha > 0.0 || border > 0.0 {
                     // How deep inside the rounded box this pixel is.
                     let deep = |at: usize, size: usize| (at as f32 + 0.5).min(size as f32 - at as f32 - 0.5);
                     let (dx, dy) = (deep(x, w), deep(y, h));
@@ -435,7 +525,7 @@ impl Painter {
                         dx.min(dy)
                     };
                     let cover = |d: f32| if self.look.blocky { (d > 0.0) as u8 as f32 } else { (d + 0.5).clamp(0.0, 1.0) };
-                    under(ink, edge * (cover(depth) - cover(depth - thin)));
+                    under(line, edge * (cover(depth) - cover(depth - thin)));
                     under(fill, inside * cover(depth));
                 }
                 *p = out.map(|c| (c + 0.5) as u8);
@@ -459,26 +549,28 @@ impl Painter {
                 self.clock(s, (w, h))?;
             }
             WidgetKind::Date => {
-                self.text(&s.now.format("%A").to_string(), line(14.0, 24.0), 17.0, WHITE, 0.96, Style::Bold)?;
-                self.text(&s.now.format("%B %-d").to_string(), line(14.0, 24.0), 15.0, WHITE, 0.8, Style::Right)?;
+                let [day, date] = ["%A", "%B %-d"].map(|f| s.now.format(f).to_string());
+                self.pair((&day, 17.0, 0.96), (&date, 15.0, 0.8), 14.0, 24.0, w)?;
             }
             WidgetKind::Weather => match (&s.config.city, &s.data.weather) {
                 (None, _) => self.note("Weather", "Choose a city in DeskSpace", w)?,
                 (Some(c), Some(Ok(now))) => {
                     let known = !now.sky.is_empty();
-                    if known {
-                        self.sky(now.sky, (16.0, 18.0), 46.0, !now.day)?;
-                    }
                     let (x, degrees) = (if known { 74.0 } else { 18.0 }, format!("{}°", now.now));
                     let large = self.fit(&degrees, 42.0, Style::Light, 84.0)?;
-                    let after = x + self.on_line(&degrees, x, 56.0, large, 0.96, Style::Light)? + 8.0;
-                    let wide = w - 18.0 - after;
-                    let right = |y: f32| (after, y, wide, 20.0);
-                    let small = self.fit(now.sky, 14.0, Style::RightBold, wide)?;
-                    self.text(now.sky, right(10.0), small, WHITE, 0.96, Style::RightBold)?;
+                    let after = x + self.width(&degrees, large, Style::Light)? + 8.0;
+                    let small = self.fit(now.sky, 14.0, Style::Bold, w - 18.0 - after)?;
                     let range = format!("{}° / {}°", now.high, now.low);
-                    self.text(&range, right(31.0), 13.0, WHITE, 0.84, Style::Right)?;
-                    self.text(&c.name, right(51.0), 12.0, WHITE, 0.72, Style::Right)?;
+                    let lines = [
+                        (now.sky, 10.0, small, 0.96, Style::Bold),
+                        (&range, 31.0, 13.0, 0.84, Style::Normal),
+                        (&c.name, 51.0, 12.0, 0.72, Style::Normal),
+                    ];
+                    let by = self.beside(&lines, after, w)?;
+                    if known {
+                        self.sky(now.sky, (16.0 + by, 18.0), 46.0, !now.day)?;
+                    }
+                    self.on_line(&degrees, x + by, 56.0, large, 0.96, Style::Light)?;
                     if s.config.forecast {
                         self.forecast(&now.next, w)?;
                     }
@@ -490,7 +582,7 @@ impl Painter {
                 Some(m) => self.media(m, w)?,
                 None => {
                     self.no_cover()?;
-                    self.text("Nothing playing", (92.0, 33.0, w - 110.0, 22.0), 14.0, WHITE, 0.74, Style::Normal)?;
+                    self.text("Nothing playing", (92.0, 33.0, w - 108.0, 22.0), 14.0, WHITE, 0.74, self.way(false))?;
                 }
             },
             WidgetKind::Claude => match &s.data.claude {
@@ -510,8 +602,7 @@ impl Painter {
             },
             WidgetKind::Phone => match s.data.phone {
                 Some(p) => {
-                    self.text("iPhone", (18.0, 10.0, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
-                    self.text(&format!("{}%", p.level), (168.0, 10.0, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
+                    self.pair(("iPhone", 14.0, 0.95), (&format!("{}%", p.level), 14.0, 0.95), 10.0, 20.0, w)?;
                     self.bar(34.0, w, p.level as u32, if p.level <= 20 { NEARLY_OUT } else { CHARGED })?;
                     let told = if s.config.phone.is_none() {
                         "Set it up again in DeskSpace".into()
@@ -520,7 +611,7 @@ impl Painter {
                     } else {
                         ago(s.now.timestamp() - p.at)
                     };
-                    self.text(&told, line(42.0, 18.0), 12.0, WHITE, 0.76, Style::Normal)?;
+                    self.text(&told, line(42.0, 18.0), 12.0, WHITE, 0.76, self.way(false))?;
                 }
                 None if s.config.phone.is_none() => self.note("iPhone", "Set it up in DeskSpace", w)?,
                 None if !s.data.phone_listening => self.note("iPhone", PORT_TAKEN, w)?,
@@ -534,14 +625,22 @@ impl Painter {
                 (_, Some(Ok(events))) => {
                     for (i, e) in events.iter().take(5).enumerate() {
                         let y = 10.0 + 44.0 * i as f32;
-                        self.round((16.0, y + 6.0, 3.0, 32.0), 1.5, e.color.unwrap_or(PLAIN_EVENT), 1.0)?;
-                        self.text(&e.title, (28.0, y + 2.0, w - 44.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
                         let mut detail = when(e, s.now, s.config.clock_24h);
                         if !e.location.is_empty() {
                             detail += " · ";
                             detail += &e.location;
                         }
-                        self.text(&detail, (28.0, y + 21.0, w - 44.0, 18.0), 12.0, WHITE, 0.76, Style::Normal)?;
+                        let room = w - 44.0;
+                        let long = self.width(&e.title, 14.0, Style::Bold)?.max(self.width(&detail, 12.0, Style::Normal)?);
+                        // The stripe stays beside the text.
+                        let (x, stripe) = match self.look.align {
+                            Align::Left => (28.0, 16.0),
+                            Align::Center => (28.0, w / 2.0 - 6.0 - long.min(room) / 2.0),
+                            Align::Right => (16.0, w - 19.0),
+                        };
+                        self.round((stripe, y + 6.0, 3.0, 32.0), 1.5, e.color.unwrap_or(PLAIN_EVENT), 1.0)?;
+                        self.text(&e.title, (x, y + 2.0, room, 20.0), 14.0, WHITE, 0.95, self.way(true))?;
+                        self.text(&detail, (x, y + 21.0, room, 18.0), 12.0, WHITE, 0.76, self.way(false))?;
                     }
                 }
             },
@@ -588,12 +687,14 @@ impl Painter {
         }
         // Without an artist the title sits in the middle of the two lines.
         let lower = if m.artist.is_empty() { 8.0 } else { 0.0 };
-        self.text(&m.title, (92.0, 8.0 + lower, w - 108.0, 21.0), 14.5, WHITE, 0.96, Style::Bold)?;
-        self.text(&m.artist, (92.0, 28.0, w - 108.0, 18.0), 12.5, WHITE, 0.78, Style::Normal)?;
+        self.text(&m.title, (92.0, 8.0 + lower, w - 108.0, 21.0), 14.5, WHITE, 0.96, self.way(true))?;
+        self.text(&m.artist, (92.0, 28.0, w - 108.0, 18.0), 12.5, WHITE, 0.78, self.way(false))?;
         let play = if m.playing { "\u{F8AE}" } else { "\u{F5B0}" };
-        self.clickable((88.0, 48.0, 102.0, 34.0))?;
-        for (glyph, x, size, alpha) in [("\u{F8AC}", 88.0, 13.0, 0.78), (play, 122.0, 18.0, 0.96), ("\u{F8AD}", 156.0, 13.0, 0.78)] {
-            self.icon(glyph, (x, 48.0, 34.0, 34.0), size, WHITE, alpha)?;
+        let x = buttons(self.look.align);
+        self.clickable((x, 48.0, 3.0 * BUTTON, 34.0))?;
+        let glyphs = [("\u{F8AC}", 13.0, 0.78), (play, 18.0, 0.96), ("\u{F8AD}", 13.0, 0.78)];
+        for (i, (glyph, size, alpha)) in glyphs.into_iter().enumerate() {
+            self.icon(glyph, (x + BUTTON * i as f32, 48.0, BUTTON, 34.0), size, WHITE, alpha)?;
         }
         Ok(())
     }
@@ -617,7 +718,11 @@ impl Painter {
                 // As large as the widest time allows, so it stays the same size all day.
                 let size = self.fit(if h24 { "00:00" } else { "10:00" }, 66.0, Style::Light, w - 34.0 - small)?;
                 let line = h / 2.0 + 23.0;
-                let after = 17.0 + self.on_line(&time, 17.0, line, size, 0.97, Style::Light)? + 9.0;
+                let wide = self.width(&time, size, Style::Light)?;
+                let beside = self.width(&half, 15.0, Style::Normal)?.max(self.width(&second, 19.0, Style::Normal)?);
+                let x = self.start(wide + if beside > 0.0 { 9.0 + beside } else { 0.0 }, 17.0, w);
+                self.on_line(&time, x, line, size, 0.97, Style::Light)?;
+                let after = x + wide + 9.0;
                 self.on_line(&half, after, line, 15.0, 0.78, Style::Normal)?;
                 let above = if h24 { line } else { line - 24.0 };
                 self.on_line(&second, after, above, 19.0, 0.86, Style::Normal)?;
@@ -626,10 +731,19 @@ impl Painter {
                 let size = self.fit("00", 112.0, Style::Light, w - 72.0)?;
                 let lines = [h / 2.0 - 12.0, h / 2.0 + 80.0];
                 let hour = s.now.format(if h24 { "%H" } else { "%I" }).to_string();
-                let wide = self.on_line(&hour, 18.0, lines[0], size, 0.97, Style::Bold)?;
-                let wide = self.on_line(&minute, 18.0, lines[1], size, 0.86, Style::Light)?.max(wide);
-                self.on_line(&half, 27.0 + wide, lines[0], 14.0, 0.78, Style::Normal)?;
-                self.on_line(&second, 27.0 + wide, lines[1], 19.0, 0.86, Style::Normal)?;
+                let each = [self.width(&hour, size, Style::Large)?, self.width(&minute, size, Style::Light)?];
+                let wide = each[0].max(each[1]);
+                let beside = self.width(&half, 14.0, Style::Normal)?.max(self.width(&second, 19.0, Style::Normal)?);
+                // In the middle are the large numbers alone; what is beside them is too small to count.
+                let (x, part) = match self.look.align {
+                    Align::Left => (18.0, 0.0),
+                    Align::Center => ((w - wide) / 2.0, 0.5),
+                    Align::Right => (w - 18.0 - wide - if beside > 0.0 { 9.0 + beside } else { 0.0 }, 1.0),
+                };
+                self.on_line(&hour, x + (wide - each[0]) * part, lines[0], size, 0.97, Style::Large)?;
+                self.on_line(&minute, x + (wide - each[1]) * part, lines[1], size, 0.86, Style::Light)?;
+                self.on_line(&half, x + wide + 9.0, lines[0], 14.0, 0.78, Style::Normal)?;
+                self.on_line(&second, x + wide + 9.0, lines[1], 19.0, 0.86, Style::Normal)?;
             }
             Face::Analog => {
                 let (middle, long) = (Vector2 { x: w / 2.0, y: h / 2.0 }, w.min(h) / 2.0 - 12.0);
@@ -651,23 +765,25 @@ impl Painter {
                 hand(hours / 12.0, 0.0, 0.52, WHITE, 1.0, 6.0)?;
                 hand(minutes / 60.0, 0.0, 0.8, WHITE, 1.0, 4.0)?;
                 if s.seconds {
-                    hand(s.now.second() as f32 / 60.0, -0.16, 0.88, s.data.accent, 1.0, 1.8)?;
+                    hand(s.now.second() as f32 / 60.0, -0.16, 0.88, self.tone, 1.0, 1.8)?;
                 }
                 let dot = |radius: f32| (middle.x - radius, middle.y - radius, 2.0 * radius, 2.0 * radius);
-                self.round(dot(5.0), 5.0, s.data.accent, 1.0)?;
+                self.round(dot(5.0), 5.0, self.tone, 1.0)?;
             }
             Face::Words => {
                 let (first, second) = words(s.now.hour(), s.now.minute(), h24);
                 let wide = w - 36.0;
                 // The widest there is, so it stays the same size all day.
                 let size = self.fit("Twenty-seven past", 31.0, Style::Light, wide)?;
-                let second_size = self.fit(&second, size * 1.18, Style::Bold, wide)?;
+                let write = |text: &str, y: f32, size: f32, alpha: f32, style: Style| {
+                    let size = self.fit(text, size, style, wide)?;
+                    self.on_line(text, self.start(self.width(text, size, style)?, 18.0, w), y, size, alpha, style)
+                };
                 if second.is_empty() {
-                    let size = self.fit(&first, size * 1.18, Style::Bold, wide)?;
-                    self.on_line(&first, 18.0, h / 2.0 + 12.0, size, 0.97, Style::Bold)?;
+                    write(&first, h / 2.0 + 12.0, size * 1.18, 0.97, Style::Large)?;
                 } else {
-                    self.on_line(&first, 18.0, h / 2.0 - 8.0, size, 0.9, Style::Light)?;
-                    self.on_line(&second, 18.0, h / 2.0 + 33.0, second_size, 0.97, Style::Bold)?;
+                    write(&first, h / 2.0 - 8.0, size, 0.9, Style::Light)?;
+                    write(&second, h / 2.0 + 33.0, size * 1.18, 0.97, Style::Large)?;
                 }
             }
         }
@@ -778,13 +894,12 @@ impl Painter {
         let limit = limit.filter(|l| l.resets.is_none_or(|t| t > s.now));
         let used = limit.map_or(0, |l| l.used);
         let wide = w - 36.0;
-        self.text(name, (18.0, y, 150.0, 20.0), 14.0, WHITE, 0.96, Style::Bold)?;
-        self.text(&format!("{used}% used"), (168.0, y, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-        self.bar(y + 24.0, w, used, if used >= 90 { NEARLY_OUT } else { s.data.accent })?;
+        self.pair((name, 14.0, 0.96), (&format!("{used}% used"), 14.0, 0.95), y, 20.0, w)?;
+        self.bar(y + 24.0, w, used, if used >= 90 { NEARLY_OUT } else { self.tone })?;
         let resets = limit.and_then(|l| l.resets).map_or("Starts with your next message".into(), |t| {
             resets(t, s.now, s.config.clock_24h)
         });
-        self.text(&resets, (18.0, y + 32.0, wide, 18.0), 12.0, WHITE, 0.76, Style::Normal)
+        self.text(&resets, (18.0, y + 32.0, wide, 18.0), 12.0, WHITE, 0.76, self.way(false))
     }
 
     fn bar(&self, y: f32, w: f32, percent: u32, color: u32) -> Result<()> {
@@ -799,8 +914,65 @@ impl Painter {
 
     /// A one-line widget with nothing to show yet.
     fn note(&self, title: &str, text: &str, w: f32) -> Result<()> {
-        self.text(title, (18.0, 15.0, 80.0, 22.0), 14.0, WHITE, 0.9, Style::Bold)?;
-        self.text(text, (92.0, 15.0, w - 110.0, 22.0), 13.0, WHITE, 0.76, Style::Right)
+        self.pair((title, 14.0, 0.9), (text, 13.0, 0.76), 15.0, 22.0, w)
+    }
+
+    /// Where something `wide` starts, `margin` from the side it is aligned to.
+    fn start(&self, wide: f32, margin: f32, w: f32) -> f32 {
+        match self.look.align {
+            Align::Left => margin,
+            Align::Center => ((w - wide) / 2.0).max(0.0),
+            Align::Right => w - margin - wide,
+        }
+    }
+
+    /// For a line of text by itself.
+    fn way(&self, bold: bool) -> Style {
+        match (self.look.align, bold) {
+            (Align::Left, false) => Style::Normal,
+            (Align::Left, true) => Style::Bold,
+            (Align::Center, false) => Style::Center,
+            (Align::Center, true) => Style::CenterBold,
+            (Align::Right, false) => Style::Right,
+            (Align::Right, true) => Style::RightBold,
+        }
+    }
+
+    /// A name and what belongs to it, each with its size and alpha: at both ends of the line, or side by side.
+    fn pair(&self, name: (&str, f32, f32), value: (&str, f32, f32), y: f32, high: f32, w: f32) -> Result<()> {
+        let (gap, room) = (10.0, w - 36.0);
+        let first = self.width(name.0, name.1, Style::Bold)?.min(room * 0.6);
+        let long = self.width(value.0, value.1, Style::Normal)?.min(room - gap - first);
+        let x = self.start(first + gap + long, 18.0, w);
+        let end = if self.look.align == Align::Left { w - 18.0 } else { x + first + gap + long };
+        // A little wider than measured, or rounding could cut off the last letter.
+        self.text(name.0, (x, y, first + 1.0, high), name.1, WHITE, name.2, Style::Bold)?;
+        self.text(value.0, (end - long - 1.0, y, long + 1.0, high), value.1, WHITE, value.2, Style::Right)
+    }
+
+    /// Lines at the right of something large that ends at `x`: text, top, size, alpha and style. Returns how far the
+    /// large thing moves to the right, to stay next to them.
+    fn beside(&self, lines: &[(&str, f32, f32, f32, Style)], x: f32, w: f32) -> Result<f32> {
+        let room = w - 18.0 - x;
+        let mut wide = 0f32;
+        for &(text, _, size, _, style) in lines {
+            wide = wide.max(self.width(text, size, style)?);
+        }
+        let left = (room - wide - 6.0).max(0.0);
+        let by = match self.look.align {
+            Align::Left => 0.0,
+            Align::Center => left / 2.0,
+            Align::Right => left,
+        };
+        for &(text, y, size, alpha, style) in lines {
+            let (at, style) = match (self.look.align, style) {
+                (Align::Center, _) => ((x + by + 6.0, y, room - by - 6.0, 20.0), style),
+                (_, Style::Bold) => ((x, y, room, 20.0), Style::RightBold),
+                _ => ((x, y, room, 20.0), Style::Right),
+            };
+            self.text(text, at, size, WHITE, alpha, style)?;
+        }
+        Ok(by)
     }
 
     /// Clicks fall through pixels that are fully see-through, so this leaves a trace nobody can see.
@@ -871,10 +1043,16 @@ impl Painter {
 
     /// The size at which the text is at most `wide`, if not `size` itself.
     fn fit(&self, text: &str, size: f32, style: Style, wide: f32) -> Result<f32> {
-        let layout = self.layout(text, (1000.0, 300.0), size, style)?;
+        Ok(size * (wide / self.width(text, size, style)?.max(1.0)).min(1.0))
+    }
+
+    fn width(&self, text: &str, size: f32, style: Style) -> Result<f32> {
+        if text.is_empty() {
+            return Ok(0.0);
+        }
         let mut all = DWRITE_TEXT_METRICS::default();
-        unsafe { layout.GetMetrics(&mut all)? };
-        Ok(size * (wide / all.width.max(1.0)).min(1.0))
+        unsafe { self.layout(text, (1000.0, 300.0), size, style)?.GetMetrics(&mut all)? };
+        Ok(all.width)
     }
 
     fn layout(&self, text: &str, (w, h): (f32, f32), size: f32, style: Style) -> Result<IDWriteTextLayout> {
@@ -885,6 +1063,8 @@ impl Painter {
             Style::Right => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING),
             Style::RightBold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING),
             Style::Center => (own, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
+            Style::CenterBold => (own, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
+            Style::Large => (large, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Light => (large, DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING),
             Style::Icon => (w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
         };
@@ -904,7 +1084,7 @@ impl Painter {
                 font,
                 None,
                 weight,
-                DWRITE_FONT_STYLE_NORMAL,
+                if self.look.italic && !icon { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
                 w!("en-us"),
@@ -914,8 +1094,36 @@ impl Painter {
             format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let cut = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
             format.SetTrimming(&cut, &self.write.CreateEllipsisTrimmingSign(&format)?)?;
-            self.write.CreateTextLayout(&wide, &format, w, h)
+            let layout = self.write.CreateTextLayout(&wide, &format, w, h)?;
+            if self.look.spacing != 0.0 && !icon {
+                let all = DWRITE_TEXT_RANGE { startPosition: 0, length: wide.len() as u32 };
+                layout.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, self.look.spacing * size, 0.0, all)?;
+            }
+            Ok(layout)
         }
+    }
+}
+
+/// Takes rows of blue, green, red and one unused byte, `stride` bytes apart.
+pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Result<()> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromFilename(&HSTRING::from(file), GENERIC_WRITE.0)?;
+        let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let (mut frame, mut options) = (None, None);
+        encoder.CreateNewFrame(&mut frame, &mut options)?;
+        let frame = frame.ok_or(E_FAIL)?;
+        frame.Initialize(None)?;
+        frame.SetSize(w, h)?;
+        let mut format = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut format)?;
+        // The encoder takes 24-bit rows; the GPU gives 32-bit ones.
+        let source = wic.CreateBitmapFromMemory(w, h, &GUID_WICPixelFormat32bppBGR, stride, pixels)?;
+        frame.WriteSource(&source, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()
     }
 }
 
@@ -971,10 +1179,13 @@ fn words(hour: u32, minute: u32, h24: bool) -> (String, String) {
 enum Style {
     Normal,
     Bold,
+    /// For large numbers, thin and thick.
     Light,
+    Large,
     Right,
     RightBold,
     Center,
+    CenterBold,
     Icon,
 }
 
@@ -1033,7 +1244,7 @@ fn resets(t: DateTime<Local>, now: DateTime<Local>, h24: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{*, example::{music, sample}};
     use chrono::TimeZone;
     use deskspace_core::Px;
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -1148,7 +1359,7 @@ mod tests {
         /// `DESKSPACE_OUT=folder`
         fn save(&self, name: &str) {
             let file = std::path::PathBuf::from(std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT")).join(name);
-            crate::still::write_png(&file, self.w as u32, self.h as u32, self.w as u32 * 4, self.bits.as_flattened()).unwrap();
+            write_png(&file, self.w as u32, self.h as u32, self.w as u32 * 4, self.bits.as_flattened()).unwrap();
         }
     }
 
@@ -1162,45 +1373,6 @@ mod tests {
             angle: Default::default(),
             primary: true,
             scale,
-        }
-    }
-
-    fn music(i: usize) -> Bars {
-        let beat = [1.0, 0.8, 0.62, 0.9, 0.7, 0.5][i % 6];
-        std::array::from_fn(|b| (0.98 - b as f32 * 0.021) * (0.75 + 0.25 * ((b + i) as f32 * 1.7).sin()) * beat)
-    }
-
-    fn sample(accent: u32, now: DateTime<Local>) -> Data {
-        let event = |title: &str, location: &str, from, color| Event {
-            title: title.into(),
-            location: location.into(),
-            start: now + chrono::Duration::minutes(from),
-            end: now + chrono::Duration::minutes(from + 60),
-            all_day: false,
-            color,
-        };
-        let limit = |used, hours| Some(Limit { used, resets: Some(now + chrono::Duration::hours(hours)) });
-        // A cover with a sunset on it.
-        let art = (0..112 * 112).flat_map(|i| {
-            let (x, y) = ((i % 112) as f32 - 56.0, (i / 112) as f32);
-            let sun = x * x + (y - 62.0) * (y - 62.0) < 700.0 && y < 72.0;
-            if sun { [120, 200, 255, 255] } else if y < 72.0 { [90 + y as u8, 60, 90 + y as u8 * 2, 255] } else { [60, 30, 50, 255] }
-        });
-        Data {
-            bars: music(0),
-            weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky: "Partly cloudy", day: true, next: vec![] })),
-            media: Some(Media { title: "Weightless".into(), artist: "Marconi Union".into(), playing: true, art: Some((112, art.collect())) }),
-            claude: Some(Ok(Limits { five_hours: limit(42, 3), week: limit(91, 80) })),
-            calendar: Some(Ok(vec![
-                event("Design review", "Room 4", -20, Some(0xE67C73)),
-                event("Lunch with Sam", "", 90, None),
-                event("A meeting whose name is far too long to fit here", "Somewhere", 1500, Some(0x33B679)),
-            ])),
-            phone: Some(Phone { level: 15, at: now.timestamp() - 300 }),
-            phone_listening: true,
-            vitals: Some(Vitals { cpu: 23, cpu_temp: Some(59), gpu: 94, gpu_temp: Some(57), used: 18.2, total: 31.5, ..Default::default() }),
-            accent,
-            ..Default::default()
         }
     }
 
@@ -1225,7 +1397,7 @@ mod tests {
             deskspace_core::config::Tone::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
             _ => 0x4CC2FF,
         };
-        let (data, none) = (sample(accent, now), Data { accent, ..Default::default() });
+        let (data, none) = (sample(now), Data::default());
         let painter = Painter::new(&config.style, accent).unwrap();
         fn scene<'a>(config: &'a Config, data: &'a Data, now: DateTime<Local>) -> Scene<'a> {
             Scene { config, data, now, goodnight: false, seconds: false }
@@ -1258,7 +1430,7 @@ mod tests {
             for row in 0..7 {
                 let sound = Sound { shape, width: 340.0 * scale / 2560.0, glow: config.sound.glow || row == 5, ..config.sound };
                 let config = Config { sound, ..config.clone() };
-                let data = Data { bars: if row == 6 { Default::default() } else { music(row) }, accent, ..Default::default() };
+                let data = Data { bars: if row == 6 { Default::default() } else { music(row) }, ..Default::default() };
                 let now = now + chrono::Duration::milliseconds(33 * row as i64);
                 let at = (px(10.0 + 358.0 * column as f32), px(10.0 + 150.0 * row as f32));
                 all.put(&painter, WidgetKind::Visualizer, &m, &scene(&config, &data, now), at);
@@ -1304,7 +1476,7 @@ mod tests {
         let skies = ["Clear", "Mostly clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"];
         for (i, sky) in skies.into_iter().enumerate() {
             for (row, hours) in [0, 12].into_iter().enumerate() {
-                let data = Data { weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky, day: true, next: vec![] })), accent, ..Default::default() };
+                let data = Data { weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky, day: true, next: vec![] })), ..Default::default() };
                 let now = now + chrono::Duration::hours(hours);
                 // Only the left part stays visible, as the next one is drawn over it.
                 let mut one = Sheet::new(px(300.0), px(60.0), dark);
@@ -1324,8 +1496,8 @@ mod tests {
     #[ignore]
     fn frame_costs() {
         use deskspace_core::config::{Shape, Sound};
-        let (m, data) = (laptop(1.75), Data { bars: music(0), accent: 0x4CC2FF, ..Default::default() });
-        let painter = Painter::new(&Look::default(), data.accent).unwrap();
+        let (m, data) = (laptop(1.75), Data { bars: music(0), ..Default::default() });
+        let painter = Painter::new(&Look::default(), 0x4CC2FF).unwrap();
         let time = |kind, config: &Config| {
             let started = std::time::Instant::now();
             for i in 0..200 {

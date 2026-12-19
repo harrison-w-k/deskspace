@@ -2,6 +2,7 @@
 //! calling a model, so it uses none of the plan, and DeskSpace never sees the login.
 
 use crate::app::CREATE_NO_WINDOW;
+use deskspace_widgets::data::{Limit, Limits};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDateTime, NaiveTime, TimeZone};
 use std::{
     io::Read,
@@ -10,25 +11,6 @@ use std::{
     process::{Command, Stdio},
     time::Instant,
 };
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Limit {
-    /// Percent of the limit used.
-    pub used: u32,
-    pub resets: Option<DateTime<Local>>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Limits {
-    pub five_hours: Option<Limit>,
-    pub week: Option<Limit>,
-}
-
-impl Limits {
-    pub fn next_reset(&self) -> Option<DateTime<Local>> {
-        [&self.five_hours, &self.week].into_iter().flatten().filter_map(|l| l.resets).min()
-    }
-}
 
 pub fn fetch() -> Result<Limits, String> {
     let installed = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r".local\bin\claude.exe");

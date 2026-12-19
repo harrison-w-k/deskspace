@@ -171,6 +171,12 @@ impl Look {
 pub struct Style {
     /// Font family (None: the one Windows uses).
     pub font: Option<String>,
+    /// Font family of the clock and other large numbers (None: the same).
+    pub digits: Option<String>,
+    pub italic: bool,
+    /// Between letters, as a part of their size, -0.05 to 0.3.
+    pub spacing: f32,
+    pub align: Align,
     pub weight: Weight,
     pub capitals: bool,
     pub ink: Ink,
@@ -185,6 +191,13 @@ pub struct Style {
     pub corners: f32,
     /// Strength of the shadow that keeps text readable, 0 to 1.
     pub shadow: f32,
+    /// The shadow shines in the highlight colour instead.
+    pub glow: bool,
+    /// Thickness of a line around the widget, with or without a card, 0 to 8.
+    pub border: f32,
+    pub border_ink: Edge,
+    /// How solid that line is, 0 to 1.
+    pub border_alpha: f32,
     /// Of whole widgets, 0.2 to 1.
     pub opacity: f32,
 }
@@ -193,6 +206,10 @@ impl Default for Style {
     fn default() -> Self {
         Self {
             font: None,
+            digits: None,
+            italic: false,
+            spacing: 0.0,
+            align: Align::Left,
             weight: Weight::Mixed,
             capitals: false,
             ink: Ink::White,
@@ -202,9 +219,46 @@ impl Default for Style {
             card_alpha: 0.35,
             corners: 14.0,
             shadow: 0.5,
+            glow: false,
+            border: 0.0,
+            border_ink: Edge::Text,
+            border_alpha: 0.8,
             opacity: 1.0,
         }
     }
+}
+
+impl Style {
+    fn parts(&self) -> Parts {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::Object(parts)) => parts,
+            _ => Parts::new(),
+        }
+    }
+}
+
+/// Some parts of a `Style`, as they are written in the file.
+pub type Parts = serde_json::Map<String, serde_json::Value>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Align {
+    /// Names at the left, and what belongs to them at the right.
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// The colour of a border.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Edge {
+    /// The same as the text.
+    #[default]
+    Text,
+    Accent,
+    Own([u8; 3]),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +283,7 @@ pub enum Card {
     /// In the highlight colour.
     Tinted,
     Outline,
+    Own([u8; 3]),
 }
 
 /// The audio visualizer.
@@ -314,6 +369,7 @@ pub struct WorldClock {
 #[serde(default)]
 pub struct Theme {
     pub style: Style,
+    pub looks: BTreeMap<WidgetKind, Parts>,
     pub sound: Sound,
     pub face: Face,
     /// None leaves the wallpaper alone.
@@ -384,6 +440,10 @@ pub struct Config {
     /// Widget -> how large, 0.5 to 2.5 (missing: 1).
     pub sizes: BTreeMap<WidgetKind, f32>,
     pub style: Style,
+    /// Widget -> what is different about it. Everything else is as in `style`.
+    pub looks: BTreeMap<WidgetKind, Parts>,
+    /// Themes change everything but the fonts.
+    pub keep_fonts: bool,
     pub sound: Sound,
     pub face: Face,
     pub clock_seconds: bool,
@@ -438,6 +498,8 @@ impl Default for Config {
             places: BTreeMap::new(),
             sizes: BTreeMap::new(),
             style: Style::default(),
+            looks: BTreeMap::new(),
+            keep_fonts: false,
             sound: Sound::default(),
             face: Face::Digital,
             clock_seconds: false,
@@ -536,6 +598,26 @@ impl Config {
         (s.jitter, s.thickness) = (s.jitter.clamp(0.0, 1.0), s.thickness.clamp(1.0, 8.0));
         c
     }
+
+    /// How a widget looks.
+    pub fn look(&self, kind: WidgetKind) -> Style {
+        let Some(own) = self.looks.get(&kind) else { return self.style.clone() };
+        let mut parts = self.style.parts();
+        parts.extend(own.clone());
+        serde_json::from_value(parts.into()).unwrap_or_else(|_| self.style.clone())
+    }
+
+    /// Gives a widget a look, of which only what differs from the others is kept.
+    pub fn set_look(&mut self, kind: WidgetKind, look: &Style) {
+        let usual = self.style.parts();
+        let own: Parts = look.parts().into_iter().filter(|(name, value)| usual.get(name) != Some(value)).collect();
+        if own.is_empty() {
+            self.looks.remove(&kind);
+        } else {
+            self.looks.insert(kind, own);
+        }
+    }
+
     /// The wallpaper to show now: the one whose turn it is, or the chosen one.
     pub fn showing<'a>(&'a self, state: &'a State) -> &'a Wallpaper {
         let turns = &self.rotation;
@@ -585,6 +667,25 @@ mod tests {
         near(see(l, teal), [grey[0], grey[0] * 0.75, grey[0]]);
         // Pure black stays black, which is what an OLED panel is for.
         near(see(Look { brightness: 1.0, saturation: 0.5, warmth: 1.0, tint: -1.0, ..none }, [0.0; 3]), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_widget_follows_the_others_except_where_it_differs() {
+        let mut c = Config::default();
+        let clock = WidgetKind::Clock;
+        c.set_look(clock, &Style { align: Align::Center, card: Card::Own([1, 2, 3]), shadow: 0.35, ..Default::default() });
+        assert_eq!(c.looks[&clock].len(), 3);
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), c);
+        c.style.font = Some("Georgia".into());
+        let look = c.look(clock);
+        assert_eq!((look.align, look.shadow, look.font.as_deref()), (Align::Center, 0.35, Some("Georgia")));
+        assert_eq!(c.look(WidgetKind::Date), c.style);
+        // Nonsense written by hand is ignored.
+        c.looks.get_mut(&clock).unwrap().insert("align".into(), 7.into());
+        assert_eq!(c.look(clock), c.style);
+        c.set_look(clock, &c.style.clone());
+        assert!(c.looks.is_empty());
     }
 
     #[test]

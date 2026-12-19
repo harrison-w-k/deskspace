@@ -26,7 +26,7 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Take turns**: a new wallpaper every so many minutes from a list you make, in order or shuffled. "Next wallpaper"
   in the tray menu skips ahead.
 - **Themes**: a whole look at once (wallpaper, text style, clock and sound line). Save your own or start from a
-  ready-made one. They leave your widgets where they are.
+  ready-made one. They leave your widgets where they are, and your fonts too if you like.
 - **Depth follows** the mouse or your head, so the screens look like windows. The Room effect is a real 3D space;
   scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
   `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
@@ -47,8 +47,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   bass in the middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
 - **System vitals** shows processor, graphics, memory, disk, network and battery, whichever you choose, with
   temperatures where the PC reports them. It needs no admin rights, and leaves a sleeping graphics chip asleep.
-- **Text styles**: ready-made ones, from blocky pixels to handwriting, or any installed font with your own weight
-  and color, with or without a card behind it. The visualizer and the bars take your Windows accent color, the
+- **Styles**: ready-made ones, from blocky pixels to handwriting, or your own: any installed font (the list shows
+  each in its own letters) and another for the clock, weight, color, italics, spacing, alignment, shadow or glow,
+  card and border. Under Widgets, each widget can differ from the rest in any of these. The visualizer and the bars take your Windows accent color, the
   wallpaper's own color or one you pick, lightened if it is too dark to see.
 - **Goodnight by itself**: set its hours under General. A change by hand holds until the next of those times.
 

@@ -3,7 +3,7 @@
 //! tells the app nothing. `DESKSPACE_SHOT_SIZE=760x560` and `DESKSPACE_SHOT_SCALE=2` change the window.
 
 use crate::{Part, Settings, Tab, looks, pictures};
-use deskspace_core::{Wallpaper, WidgetKind, config::WorldClock};
+use deskspace_core::{Wallpaper, WidgetKind, config::{Align, Edge, Style, WorldClock}};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, pos2};
 use std::{
     path::PathBuf,
@@ -17,13 +17,15 @@ use std::{
 /// Not the usual one, or a window the owner has open would be brought to the front.
 pub const TITLE: &str = "DeskSpace page pictures";
 
+const FONTS: &str = "themes-fonts";
+
 type Page = (&'static str, fn(&mut Settings));
 
 fn effect(name: &str) -> Wallpaper {
     Wallpaper::Effect { name: name.into() }
 }
 
-const PAGES: [Page; 16] = [
+const PAGES: [Page; 19] = [
     ("wallpaper", |s| s.tab = Tab::Wallpaper),
     ("wallpaper-adjust", |s| s.part = Part::Adjust),
     ("wallpaper-effect", |s| {
@@ -41,8 +43,21 @@ const PAGES: [Page; 16] = [
         let mine = s.look();
         s.config.themes.insert("My evening".into(), mine);
     }),
+    // `Shot::step` opens the list.
+    (FONTS, |_| ()),
     ("widgets", |s| s.tab = Tab::Widgets),
     ("widgets-clock", |s| s.open = Some(WidgetKind::Clock)),
+    ("widgets-clock-look", |s| {
+        s.dressing = Some(WidgetKind::Clock);
+        let look = Style {
+            align: Align::Center,
+            digits: Some("Georgia".into()),
+            border: 2.0,
+            border_ink: Edge::Accent,
+            ..s.config.style.clone()
+        };
+        s.config.set_look(WidgetKind::Clock, &look);
+    }),
     ("widgets-weather", |s| s.open = Some(WidgetKind::Weather)),
     ("widgets-world", |s| {
         s.open = Some(WidgetKind::World);
@@ -60,6 +75,7 @@ const PAGES: [Page; 16] = [
         s.config.phone = Some("0123456789abcdef".into());
     }),
     ("style", |s| s.tab = Tab::Style),
+    ("style-centered", |s| s.config.style.align = Align::Center),
     ("sound", |s| s.tab = Tab::Sound),
     ("colors", |s| s.tab = Tab::Colors),
     ("screens", |s| s.tab = Tab::Screens),
@@ -75,13 +91,15 @@ pub struct Shot {
     /// When this page was opened, and whether its picture was asked for.
     since: Option<Instant>,
     asked: bool,
+    /// Opens a list of fonts by itself.
+    pub fonts: bool,
     done: Arc<AtomicBool>,
 }
 
 impl Shot {
     pub fn wanted() -> Option<Self> {
         let folder = std::env::var_os("DESKSPACE_SHOT")?.into();
-        Some(Self { folder, at: 0, since: None, asked: false, done: Arc::default() })
+        Some(Self { folder, at: 0, since: None, asked: false, fonts: false, done: Arc::default() })
     }
 
     pub fn window(&self, window: ViewportBuilder) -> ViewportBuilder {
@@ -104,6 +122,8 @@ impl Shot {
                 ctx.set_zoom_factor(scale);
             }
             s.pictures.clear();
+            egui::Popup::close_all(ctx);
+            self.fonts = PAGES[self.at].0 == FONTS;
             PAGES[self.at].1(s);
             self.since = Some(Instant::now());
             return;

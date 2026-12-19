@@ -2,22 +2,13 @@
 
 use chrono::{DateTime, Datelike, Duration, Local, Months, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use deskspace_core::http;
+pub use deskspace_widgets::data::Event;
 use rrule::{RRuleSet, Tz};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashSet};
 
 /// How far ahead to list events.
 const DAYS: i64 = 7;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Event {
-    pub title: String,
-    pub location: String,
-    pub start: DateTime<Local>,
-    pub end: DateTime<Local>,
-    pub all_day: bool,
-    pub color: Option<u32>,
-}
 
 #[derive(Debug, Default)]
 pub struct Agenda {

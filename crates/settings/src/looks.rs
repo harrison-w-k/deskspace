@@ -2,7 +2,7 @@
 
 use deskspace_core::{
     Wallpaper,
-    config::{Card, EffectLook, Face, Ink, Shape, Sound, Style, Theme, Tone, Weight},
+    config::{Card, Edge, EffectLook, Face, Ink, Shape, Sound, Style, Theme, Tone, Weight},
 };
 
 static PICTURES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/effects.rs"));
@@ -100,6 +100,34 @@ pub fn styles() -> Vec<(&'static str, Style)> {
         ("Handwritten", style("Segoe Print")),
         ("Elegant", Style { weight: light, capitals: true, ..style("Century Gothic") }),
         ("Rounded", style("Arial Rounded MT")),
+        (
+            "Neon sign",
+            Style {
+                ink: Ink::Own([255, 214, 246]),
+                tone: Tone::Own([255, 64, 196]),
+                glow: true,
+                shadow: 0.8,
+                ..style("Segoe Script")
+            },
+        ),
+        (
+            "Framed",
+            Style {
+                ink: Ink::Own([250, 240, 214]),
+                tone: Tone::Own([224, 178, 92]),
+                card: Card::Own([24, 30, 44]),
+                card_alpha: 0.55,
+                border: 2.0,
+                border_ink: Edge::Accent,
+                corners: 6.0,
+                ..style("Palatino Linotype")
+            },
+        ),
+        (
+            "Airy",
+            Style { weight: light, capitals: true, spacing: 0.18, shadow: 0.35, ..style("Segoe UI") },
+        ),
+        ("Magazine", Style { italic: true, digits: Some("Impact".into()), ..style("Georgia") }),
     ]
 }
 
@@ -112,6 +140,7 @@ pub fn themes() -> Vec<(&'static str, Theme)> {
         let look = EffectLook { colors, ..Default::default() };
         Theme {
             style,
+            looks: Default::default(),
             sound,
             face,
             wallpaper: Some(Wallpaper::Effect { name: effect.into() }),

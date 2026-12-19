@@ -603,6 +603,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "deskspace-core",
+ "deskspace-widgets",
  "rrule",
  "serde",
  "serde_json",
@@ -625,12 +626,25 @@ name = "deskspace-settings"
 version = "0.1.0"
 dependencies = [
  "deskspace-core",
+ "deskspace-widgets",
  "eframe",
  "serde",
  "serde_json",
  "windows 0.101.0",
  "windows-numerics 0.101.0",
  "winresource",
+]
+
+[[package]]
+name = "deskspace-widgets"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "deskspace-core",
+ "serde_json",
+ "windows 0.101.0",
+ "windows-numerics 0.101.0",
 ]
 
 [[package]]

@@ -5,7 +5,6 @@ mod calendar;
 mod claude;
 mod cursor;
 mod desktop;
-mod figure;
 mod gpu;
 mod media;
 mod phone;
@@ -17,7 +16,6 @@ mod video;
 mod view;
 mod vitals;
 mod weather;
-mod widgets;
 
 fn main() {
     use windows::Win32::{System::Com::*, UI::HiDpi::*};

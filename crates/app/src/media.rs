@@ -1,6 +1,7 @@
 //! What is playing in any app Windows knows about, and its buttons.
 
 use crate::gpu::made;
+pub use deskspace_widgets::data::{Command, Media};
 use std::sync::Mutex;
 use windows::{
     Foundation::TypedEventHandler,
@@ -16,22 +17,6 @@ use windows::{
     },
     core::Result,
 };
-
-#[derive(Default)]
-pub struct Media {
-    pub title: String,
-    pub artist: String,
-    pub playing: bool,
-    /// Cover art as a square of BGRA pixels.
-    pub art: Option<(u32, Vec<u8>)>,
-}
-
-#[derive(Clone, Copy)]
-pub enum Command {
-    Previous,
-    Toggle,
-    Next,
-}
 
 /// The session being watched. Dropping one ends its event subscriptions.
 static WATCHED: Mutex<Option<(Manager, Option<Session>)>> = Mutex::new(None);

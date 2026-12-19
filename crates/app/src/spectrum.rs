@@ -2,6 +2,7 @@
 
 use crate::desktop;
 use deskspace_core::Monitor;
+pub use deskspace_widgets::data::{BARS, Bars};
 use std::{
     f32::consts::PI,
     sync::{
@@ -18,9 +19,6 @@ use windows::{
     },
     core::Result,
 };
-
-pub const BARS: usize = 32;
-pub type Bars = [f32; BARS];
 
 const RATE: u32 = 48_000;
 /// The weakest sound that counts. Apps turned down to 1% still play around 0.001, and true silence is exactly 0.

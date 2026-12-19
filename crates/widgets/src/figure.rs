@@ -1,7 +1,7 @@
 //! Draws the audio visualizer straight into pixels, which is several times cheaper than asking Direct2D 30 times a
 //! second. Only the left half is worked out; the right half is its mirror image.
 
-use crate::spectrum::{BARS, Bars};
+use crate::data::{BARS, Bars};
 use deskspace_core::config::{Shape, Sound};
 
 /// Blue, green, red and alpha, with the colours already multiplied by alpha.

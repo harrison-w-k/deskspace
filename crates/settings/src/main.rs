@@ -2,6 +2,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod dress;
 mod find;
 mod looks;
 mod pages;
@@ -116,6 +117,9 @@ struct Settings {
     tuned: String,
     /// The widget whose options are shown.
     open: Option<WidgetKind>,
+    /// The widget whose look is shown below its options.
+    dressing: Option<WidgetKind>,
+    picking: Option<dress::Picking>,
     weather: Finder,
     world: Finder,
     calendar_text: String,
@@ -211,6 +215,8 @@ impl Settings {
             search: String::new(),
             tuned: String::new(),
             open: None,
+            dressing: None,
+            picking: None,
             weather: Finder::new(config.city.as_ref().map(|c| c.name.clone()).unwrap_or_default()),
             world: Finder::default(),
             calendar_text: String::new(),
@@ -383,23 +389,23 @@ impl Settings {
     /// Widgets as they would look now, with made-up contents.
     fn sample(&self, style: &Style, scale: f32, parts: Vec<(WidgetKind, [f32; 4])>) -> Sample {
         let c = &self.config;
-        Sample {
-            parts,
-            scale,
+        let config = Config {
             style: style.clone(),
-            tone: self.tone(style),
-            accent: self.accent,
+            looks: c.looks.clone(),
+            sound: c.sound,
             face: c.face,
-            seconds: c.clock_seconds,
-            h24: c.clock_24h,
+            clock_seconds: c.clock_seconds,
+            clock_24h: c.clock_24h,
             fahrenheit: c.fahrenheit,
             forecast: c.forecast,
-            city: c.city.as_ref().map_or("Your city".into(), |c| c.name.clone()),
-            vitals: c.vitals.iter().copied().collect(),
+            city: c.city.clone(),
+            vitals: c.vitals.clone(),
             note: c.note.clone(),
-            countdown: c.countdown.as_ref().and_then(|c| Some((c.name.clone(), find::days_until(&c.date)?.max(0)))),
-            world: c.world.iter().map(|w| w.name.clone()).collect(),
-        }
+            countdown: c.countdown.clone(),
+            world: c.world.clone(),
+            ..Default::default()
+        };
+        Sample { parts, scale, config, tone: self.tone(style) }
     }
 
     fn paint_sample(&mut self, ui: &Ui, slot: &str, rect: Rect, mut sample: Sample) {

@@ -1,4 +1,4 @@
-use crate::{Settings, Tab, arrows, find, snap, ui};
+use crate::{Settings, Tab, arrows, dress, find, snap, ui};
 use deskspace_core::{
     Rect as Mm, WidgetKind,
     config::{Countdown, Face, PHONE_PORT, Position, Vital, WorldClock},
@@ -102,7 +102,7 @@ impl Settings {
             let r = ui.interact(rect, ui.scope_id().with(("widget", kind.label())), Sense::click_and_drag());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, kind.label()));
             let (w, h) = place::full_size(&self.config, kind, &m);
-            let sample = self.sample(&self.config.style, rect.width() / w, vec![(kind, [0.0, 0.0, w, h])]);
+            let sample = self.sample(&self.config.look(kind), rect.width() / w, vec![(kind, [0.0, 0.0, w, h])]);
             self.paint_sample(ui, &format!("widget {}", kind.label()), rect, sample);
             let held = r.dragged() || r.hovered() || r.has_focus();
             let edge = if held || self.open == Some(kind) { Stroke::new(1.5, ui::accent(ui)) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
@@ -259,8 +259,53 @@ impl Settings {
                 if size == 1.0 { self.config.sizes.remove(&kind) } else { self.config.sizes.insert(kind, size) };
             }
         }
+        self.own_look(ui, kind);
         if place::chosen(&self.config, kind).is_some() && ui::button(ui, "\u{E7A7}", "Back to its usual place").clicked() {
             self.config.places.remove(&kind);
+        }
+    }
+
+    /// How this one looks, as far as it differs from the Style page.
+    fn own_look(&mut self, ui: &mut Ui, kind: WidgetKind) {
+        let before = self.config.look(kind);
+        let mut s = before.clone();
+        let (sound, button) = (kind == WidgetKind::Visualizer, kind == WidgetKind::Goodnight);
+        if !(sound || button || kind == WidgetKind::Clock && self.config.face == Face::Analog) {
+            dress::align(ui, &mut s);
+        }
+        let open = self.dressing == Some(kind);
+        ui.horizontal(|ui| {
+            let text = if open { "Hide its look" } else { "Its own font, colors and border" };
+            if ui::button(ui, "\u{E790}", text).clicked() {
+                self.dressing = (!open).then_some(kind);
+            }
+            if self.config.looks.contains_key(&kind) && ui::button(ui, "\u{E7A7}", "Same as the others").clicked() {
+                s = self.config.style.clone();
+            }
+        });
+        if open {
+            ui.push_id("look", |ui| {
+                ui::quiet(ui, "What you change here is only for this widget. The rest follows the Style page.");
+                match kind {
+                    WidgetKind::Visualizer => dress::tone(ui, &mut s),
+                    WidgetKind::Goodnight => dress::ink(ui, &mut s),
+                    _ => {
+                        self.text_rows(ui, &mut s);
+                        ui::line(ui);
+                        dress::tone(ui, &mut s);
+                    }
+                }
+                dress::shadow(ui, &mut s);
+                if !sound {
+                    ui::line(ui);
+                    dress::card(ui, &mut s);
+                    dress::border(ui, &mut s);
+                }
+                dress::opacity(ui, &mut s);
+            });
+        }
+        if s != before {
+            self.config.set_look(kind, &s);
         }
     }
 

@@ -2,26 +2,8 @@
 
 use chrono::NaiveDate;
 use deskspace_core::{config::City, http};
+use deskspace_widgets::data::{Day, Weather, sky};
 use serde::Deserialize;
-
-#[derive(Debug, PartialEq)]
-pub struct Weather {
-    pub now: i32,
-    pub high: i32,
-    pub low: i32,
-    pub sky: &'static str,
-    pub day: bool,
-    /// After today.
-    pub next: Vec<Day>,
-}
-
-#[derive(Debug, PartialEq)]
-pub struct Day {
-    pub date: NaiveDate,
-    pub code: u32,
-    pub high: i32,
-    pub low: i32,
-}
 
 #[derive(Deserialize)]
 struct Reply {
@@ -70,22 +52,6 @@ fn parse(body: &[u8]) -> Result<Weather, String> {
         day: r.current.is_day != 0,
         next: days.collect(),
     })
-}
-
-/// WMO weather codes.
-pub fn sky(code: u32) -> &'static str {
-    match code {
-        0 => "Clear",
-        1 => "Mostly clear",
-        2 => "Partly cloudy",
-        3 => "Cloudy",
-        45 | 48 => "Fog",
-        51..=57 => "Drizzle",
-        61..=67 | 80..=82 => "Rain",
-        71..=77 | 85 | 86 => "Snow",
-        95..=99 => "Thunderstorm",
-        _ => "",
-    }
 }
 
 #[cfg(test)]

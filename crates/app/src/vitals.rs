@@ -2,6 +2,7 @@
 
 use crate::desktop;
 use deskspace_core::{Monitor, config::Vital};
+pub use deskspace_widgets::data::{Battery, Disk, Network, Vitals};
 use std::{
     collections::{BTreeSet, HashMap},
     sync::{
@@ -26,49 +27,6 @@ use windows::{
     },
     core::{HSTRING, PCWSTR, w},
 };
-
-/// Loads in percent, temperatures in °C, memory in GB. Only the rows asked for are filled in.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Vitals {
-    pub cpu: u32,
-    pub cpu_temp: Option<u32>,
-    /// The busiest GPU's busiest part, as in Task Manager.
-    pub gpu: u32,
-    /// The warmest GPU that is doing something.
-    pub gpu_temp: Option<u32>,
-    pub used: f32,
-    pub total: f32,
-    pub disk: Option<Disk>,
-    pub network: Option<Network>,
-    pub battery: Option<Battery>,
-}
-
-/// The drive Windows is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Disk {
-    pub free_gb: u32,
-    pub full: u32,
-    /// None where Windows doesn't count it.
-    pub busy: Option<u32>,
-}
-
-/// In KB a second, rounded so that small changes don't count as news.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Network {
-    pub down: u32,
-    pub up: u32,
-    /// Both together, in percent of the most there was lately.
-    pub busy: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Battery {
-    pub level: u32,
-    pub charging: bool,
-    pub plugged: bool,
-    /// Minutes, once Windows has a guess.
-    pub left: Option<u32>,
-}
 
 /// Runs until dropped.
 pub struct Watcher(Arc<AtomicBool>);

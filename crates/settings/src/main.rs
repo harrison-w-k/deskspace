@@ -7,7 +7,7 @@ mod workshop;
 
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, Rect, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{City, EFFECTS, Follow},
+    config::{City, EFFECTS, Follow, PHONE_PORT},
     http, layout, monitor, placed_monitors, secret, startup,
 };
 use eframe::egui::{
@@ -480,6 +480,54 @@ impl Settings {
             ui,
             "In Google Calendar: Settings, your calendar, Integrate calendar, \"Secret address in iCal format\". \
              ShadowDesk's Apps Script address works too. It is stored encrypted on this PC.",
+        );
+        if self.config.widgets.contains_key(&WidgetKind::Phone) {
+            ui.separator();
+            self.phone(ui);
+        }
+    }
+
+    fn phone(&mut self, ui: &mut Ui) {
+        let Some(key) = &self.config.phone else {
+            ui.horizontal(|ui| {
+                ui.label("iPhone battery");
+                if ui.button("Set it up").clicked() {
+                    self.config.phone = secret::new_key();
+                }
+            });
+            quiet(ui, "Your iPhone tells DeskSpace its battery level over your Wi-Fi, with a Shortcut you make once.");
+            return;
+        };
+        let name = std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase() + ".local";
+        ui.label("iPhone battery");
+        let (tailscale, network) = system::addresses();
+        let anywhere = tailscale.is_some();
+        for (label, host) in [("Over Tailscale", tailscale), ("Same Wi-Fi", Some(name)), ("Same Wi-Fi, by number", network)] {
+            let Some(host) = host else { continue };
+            ui.horizontal(|ui| {
+                let address = format!("http://{host}:{PHONE_PORT}/{key}/");
+                ui.label(label);
+                ui.label(RichText::new(&address).monospace().color(ACCENT));
+                if ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(address);
+                }
+            });
+        }
+        quiet(
+            ui,
+            "On the iPhone: Shortcuts, Automation, +, then Charger or Battery Level, with Run Immediately. Add the \
+             actions Get Battery Level and Get Contents of URL. The URL is one of these addresses with the \
+             Battery Level variable right after the last slash. Windows may ask whether DeskSpace can use the \
+             network: allow it.",
+        );
+        quiet(
+            ui,
+            if anywhere {
+                "With Tailscale on the iPhone too, its address works from anywhere and never changes. Campus and \
+                 guest Wi-Fi often stop devices from reaching each other, so the other two may fail there."
+            } else {
+                "Campus and guest Wi-Fi often stop devices from reaching each other."
+            },
         );
     }
 

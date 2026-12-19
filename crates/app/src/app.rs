@@ -3,13 +3,13 @@
 use crate::{
     calendar, claude,
     cursor::Cursor,
-    desktop, media, spectrum, weather,
+    desktop, media, phone, spectrum, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
 use chrono::{Local, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Follow, Position},
+    config::{Follow, Phone, Position},
      layout::Zone,
     placed_monitors, secret,
 };
@@ -74,6 +74,7 @@ enum News {
     Calendar(std::result::Result<Vec<calendar::Event>, String>),
     Claude(std::result::Result<claude::Limits, String>),
     Media(Option<media::Media>),
+    Phone(u8),
 }
 
 struct Widget {
@@ -106,6 +107,7 @@ struct App {
     data: Data,
     due: BTreeMap<WidgetKind, Instant>,
     listener: Option<spectrum::Listener>,
+    phone: Option<phone::Listener>,
     watching_media: bool,
     taskbar_created: u32,
 }
@@ -173,10 +175,12 @@ pub fn run() -> Result<()> {
         )?;
 
         let first_run = !deskspace_core::config::dir().join("config.json").exists();
+        let state = State::load();
         let app = App {
             hwnd,
             config: Config::load(),
-            state: State::load(),
+            data: Data { phone: state.phone, ..Default::default() },
+            state,
             mons: vec![],
             cursor: None,
             cursor_off: false,
@@ -194,9 +198,9 @@ pub fn run() -> Result<()> {
             battery: on_battery(),
             widgets: vec![],
             painter: None,
-            data: Data::default(),
             due: BTreeMap::new(),
             listener: None,
+            phone: None,
             watching_media: false,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
@@ -319,6 +323,7 @@ impl App {
         if self.goodnight {
             self.blacken();
         }
+        self.listen_for_phone();
         self.build_widgets();
         self.decide();
     }
@@ -380,6 +385,20 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Opens the port only while the widget is shown and set up.
+    fn listen_for_phone(&mut self) {
+        let key = self.config.phone.clone().filter(|_| self.config.widgets.contains_key(&WidgetKind::Phone));
+        if self.phone.as_ref().map(|l| &l.key) == key.as_ref() {
+            return;
+        }
+        self.phone = None; // frees the port first
+        if let Some(key) = key {
+            let post = self.post();
+            self.phone = phone::Listener::start(key, move |level| post.news(News::Phone(level))).ok();
+        }
+        self.data.phone_listening = self.phone.is_some();
     }
 
     fn play(&mut self) {
@@ -648,9 +667,15 @@ impl App {
                 self.data.media = m;
                 WidgetKind::Media
             }
+            News::Phone(level) => {
+                self.data.phone = Some(Phone { level, at: Local::now().timestamp() });
+                self.state.phone = self.data.phone;
+                let _ = self.state.save();
+                WidgetKind::Phone
+            }
         };
         self.paint(|k| k == kind);
-        if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude) {
+        if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude | WidgetKind::Phone) {
             self.place_widgets(); // their height follows what they show
         }
     }
@@ -670,7 +695,8 @@ impl App {
                 self.place_widgets();
             }
         }
-        self.paint(|k| matches!(k, WidgetKind::Clock | WidgetKind::Date | WidgetKind::Calendar | WidgetKind::Claude));
+        use WidgetKind::*;
+        self.paint(|k| matches!(k, Clock | Date | Calendar | Claude | Phone));
         self.refresh();
     }
 
@@ -687,6 +713,7 @@ impl App {
             }
             WidgetKind::Weather if self.config.city.is_none() => open_settings(),
             WidgetKind::Calendar if self.config.calendar.is_none() => open_settings(),
+            WidgetKind::Phone if self.config.phone.is_none() => open_settings(),
             _ => {}
         }
     }

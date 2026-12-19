@@ -10,10 +10,10 @@ and a widgets app. The point is RAM and CPU.
 - On battery: always the most efficient mode.
 - Goodnight: pure black wallpapers, for an OLED laptop panel that cannot be switched off.
   Its button sits on one chosen monitor.
-- Widgets: clock, date, media, audio visualizer, weather, Claude plan limits, Google Calendar.
+- Widgets: clock, date, media, audio visualizer, weather, Claude plan limits, iPhone battery, Google Calendar.
 - Background app, with a popup window to work on it.
 - Depth that follows the head or the mouse, and a 3D room.
-- Later: phone widgets, more of scene files.
+- Phone widget: battery level. Later: more of scene files.
 
 ## Approaches considered
 - **Rust + Win32 (picked):** as small as C++, safer, toolchain already installed.
@@ -58,6 +58,9 @@ Small layered windows at the bottom of the window stack, redrawn only when their
   the login. The text is meant for people, so a later Claude Code may change it; `claude::parse` is the place to fix.
   The status line gets the same numbers as JSON, but only while a terminal session runs, and it is often taken.
 - The visualizer records the speakers' output (WASAPI loopback) only while the volume meter shows sound.
+- The phone's battery comes in over plain HTTP on port 8377, open only while the widget is shown and set up. A random
+  key in the address keeps others out. It isn't encrypted on shared Wi-Fi unless sent over Tailscale, and all it
+  can do is set the number shown.
 - Calendar takes a secret iCal address or ShadowDesk's Apps Script address, stored encrypted (DPAPI).
 
 ## Found while testing live

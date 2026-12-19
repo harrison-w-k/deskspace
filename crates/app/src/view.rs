@@ -209,11 +209,12 @@ fn run_tracker(folder: &Path) -> Option<(Child, Job)> {
 fn listen(stop: &AtomicBool, pose: &Mutex<Option<(Eye, Instant)>>) -> Result<()> {
     let mut tcp = TcpStream::connect_timeout(&(Ipv4Addr::LOCALHOST, TRACKER_PORT).into(), Duration::from_millis(500))?;
     tcp.set_read_timeout(Some(Duration::from_secs(2)))?;
-    write!(
-        tcp,
+    // Sent whole: `write!` straight to the socket would send it in pieces.
+    let hello = format!(
         "GET / HTTP/1.1\r\nHost: 127.0.0.1:{TRACKER_PORT}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
          Sec-WebSocket-Key: ZGVza3NwYWNlLWhlYWQhIQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    )?;
+    );
+    tcp.write_all(hello.as_bytes())?;
     let mut reply = vec![];
     while !reply.ends_with(b"\r\n\r\n") {
         let mut byte = [0];

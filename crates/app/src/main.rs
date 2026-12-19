@@ -7,6 +7,7 @@ mod cursor;
 mod desktop;
 mod gpu;
 mod media;
+mod phone;
 mod player;
 mod scene;
 mod spectrum;

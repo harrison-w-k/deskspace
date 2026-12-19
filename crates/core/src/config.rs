@@ -37,18 +37,20 @@ pub enum WidgetKind {
     Visualizer,
     Weather,
     Claude,
+    Phone,
     Calendar,
     Goodnight,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 8] = [
+    pub const ALL: [WidgetKind; 9] = [
         Self::Clock,
         Self::Date,
         Self::Media,
         Self::Visualizer,
         Self::Weather,
         Self::Claude,
+        Self::Phone,
         Self::Calendar,
         Self::Goodnight,
     ];
@@ -61,6 +63,7 @@ impl WidgetKind {
             Self::Visualizer => "Audio visualizer",
             Self::Weather => "Weather",
             Self::Claude => "Claude usage",
+            Self::Phone => "iPhone battery",
             Self::Calendar => "Google Calendar",
             Self::Goodnight => "Goodnight button",
         }
@@ -98,6 +101,8 @@ pub struct Config {
     pub clock_24h: bool,
     /// Calendar address, encrypted for this Windows user.
     pub calendar: Option<String>,
+    /// What the phone must know to report its battery (None: not set up).
+    pub phone: Option<String>,
 }
 
 impl Default for Config {
@@ -117,6 +122,7 @@ impl Default for Config {
             fahrenheit: true,
             clock_24h: false,
             calendar: None,
+            phone: None,
         }
     }
 }
@@ -132,6 +138,17 @@ pub struct Position {
     pub y: f64,
 }
 
+/// Where the background app listens for the phone.
+pub const PHONE_PORT: u16 = 8377;
+
+/// The last battery level the phone reported.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Phone {
+    pub level: u8,
+    /// When, in seconds since 1970.
+    pub at: i64,
+}
+
 /// Written only by the background app.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -139,6 +156,8 @@ pub struct State {
     pub positions: BTreeMap<WidgetKind, Position>,
     /// What the current stills were drawn from, so a restart doesn't draw them again.
     pub still_of: String,
+    /// Kept, because the phone may not report again for hours after a restart.
+    pub phone: Option<Phone>,
 }
 
 pub fn dir() -> PathBuf {

@@ -8,7 +8,7 @@ use crate::{
     weather::Weather,
 };
 use chrono::{DateTime, Local};
-use deskspace_core::{Config, WidgetKind};
+use deskspace_core::{Config, WidgetKind, config::Phone};
 use windows::{
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT, SIZE},
@@ -31,6 +31,9 @@ pub struct Data {
     pub claude: Option<std::result::Result<Limits, String>>,
     pub bars: Bars,
     pub media: Option<Media>,
+    pub phone: Option<Phone>,
+    /// False when another program has the port.
+    pub phone_listening: bool,
 }
 
 pub const COVER: f32 = 64.0;
@@ -39,6 +42,7 @@ const CLAUDE: u32 = 0xD97757;
 const NEARLY_OUT: u32 = 0xF04B4B;
 const SOUND: u32 = 0x56CCA4;
 const PLAIN_EVENT: u32 = 0x4B99D2;
+const PORT_TAKEN: &str = "Another app uses its port";
 
 type Box4 = (f32, f32, f32, f32);
 
@@ -54,6 +58,7 @@ pub fn size(kind: WidgetKind, data: &Data) -> (f32, f32) {
             Some(Ok(_)) => (300.0, 124.0),
             _ => (300.0, 52.0),
         },
+        WidgetKind::Phone => (300.0, if data.phone.is_some() { 70.0 } else { 52.0 }),
         WidgetKind::Calendar => match &data.calendar {
             Some(Ok(events)) if !events.is_empty() => (300.0, 20.0 + 44.0 * events.len().min(5) as f32),
             _ => (300.0, 52.0),
@@ -223,6 +228,24 @@ impl Painter {
                     }
                 }
             },
+            WidgetKind::Phone => match s.data.phone {
+                Some(p) => {
+                    self.text("iPhone", (18.0, 10.0, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
+                    self.text(&format!("{}%", p.level), (168.0, 10.0, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
+                    self.bar(34.0, w, p.level as u32, if p.level <= 20 { NEARLY_OUT } else { SOUND })?;
+                    let told = if s.config.phone.is_none() {
+                        "Set it up again in DeskSpace".into()
+                    } else if !s.data.phone_listening {
+                        PORT_TAKEN.into()
+                    } else {
+                        ago(s.now.timestamp() - p.at)
+                    };
+                    self.text(&told, line(42.0, 18.0), 12.0, WHITE, 0.65, Style::Normal)?;
+                }
+                None if s.config.phone.is_none() => self.note("iPhone", "Set it up in DeskSpace", w)?,
+                None if !s.data.phone_listening => self.note("iPhone", PORT_TAKEN, w)?,
+                None => self.note("iPhone", "Waiting for its Shortcut", w)?,
+            },
             WidgetKind::Calendar => match (&s.config.calendar, &s.data.calendar) {
                 (None, _) => self.note("Calendar", "Add it in DeskSpace", w)?,
                 (_, None) => self.note("Calendar", "Loading", w)?,
@@ -294,15 +317,21 @@ impl Painter {
         let wide = w - 36.0;
         self.text(name, (18.0, y, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
         self.text(&format!("{used}% used"), (168.0, y, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
-        self.round((18.0, y + 24.0, wide, 6.0), 3.0, WHITE, 0.12)?;
-        if used > 0 {
-            let filled = (wide * used.min(100) as f32 / 100.0).max(6.0);
-            self.round((18.0, y + 24.0, filled, 6.0), 3.0, if used >= 90 { NEARLY_OUT } else { CLAUDE }, 1.0)?;
-        }
+        self.bar(y + 24.0, w, used, if used >= 90 { NEARLY_OUT } else { CLAUDE })?;
         let resets = limit.and_then(|l| l.resets).map_or("Starts with your next message".into(), |t| {
             resets(t, s.now, s.config.clock_24h)
         });
         self.text(&resets, (18.0, y + 32.0, wide, 18.0), 12.0, WHITE, 0.65, Style::Normal)
+    }
+
+    fn bar(&self, y: f32, w: f32, percent: u32, color: u32) -> Result<()> {
+        let wide = w - 36.0;
+        self.round((18.0, y, wide, 6.0), 3.0, WHITE, 0.12)?;
+        if percent > 0 {
+            let filled = (wide * percent.min(100) as f32 / 100.0).max(6.0);
+            self.round((18.0, y, filled, 6.0), 3.0, color, 1.0)?;
+        }
+        Ok(())
     }
 
     /// A one-line widget with nothing to show yet.
@@ -401,6 +430,16 @@ fn when(e: &Event, now: DateTime<Local>, h24: bool) -> String {
     }
 }
 
+/// How old the phone's number is, so an old one isn't mistaken for the level now.
+fn ago(seconds: i64) -> String {
+    match seconds / 60 {
+        ..1 => "Updated just now".into(),
+        m @ 1..60 => format!("Updated {m}m ago"),
+        m @ 60..1440 => format!("Updated {}h ago", m / 60),
+        m => format!("Updated {}d ago", m / 1440),
+    }
+}
+
 /// "Resets in 4h 5m, at 3:20 AM", "Resets in 4d 9h, Wed 9:00 AM"
 fn resets(t: DateTime<Local>, now: DateTime<Local>, h24: bool) -> String {
     // Rounded up, so it never says 0m while there is time left.
@@ -436,6 +475,13 @@ mod tests {
         assert_eq!(when(&e(at(19, 9), at(19, 10), false), now, false), "Tomorrow 9:00 AM");
         assert_eq!(when(&e(at(22, 0), at(23, 0), true), now, false), "Tue");
         assert_eq!(when(&e(at(17, 0), at(20, 0), true), now, false), "Today");
+    }
+
+    #[test]
+    fn ages_read_naturally() {
+        let read = [-30, 59, 60, 3599, 3600, 86_399, 172_800].map(ago);
+        let ages = ["just now", "just now", "1m ago", "59m ago", "1h ago", "23h ago", "2d ago"];
+        assert_eq!(read, ages.map(|a| format!("Updated {a}")));
     }
 
     #[test]

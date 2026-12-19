@@ -24,6 +24,10 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
 - **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
   it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
+- **iPhone battery** shows the level your iPhone last sent, and how long ago. Press **Set it up** under Widgets to get
+  an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
+  with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
+  The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
 - **Audio visualizer** shows whatever the PC is playing. It stops when it's quiet, covered by a maximized app,
   on battery or in goodnight.
 

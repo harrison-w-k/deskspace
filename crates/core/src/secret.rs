@@ -1,4 +1,4 @@
-//! Encrypts the calendar address so only this Windows user can read it.
+//! Encrypts the calendar address so only this Windows user can read it, and makes the phone's key.
 
 use windows::Win32::{
     Foundation::{HLOCAL, LocalFree},
@@ -31,6 +31,13 @@ pub fn unprotect(hex: &str) -> Option<String> {
         .map(|c| u8::from_str_radix(std::str::from_utf8(c).ok()?, 16).ok())
         .collect();
     String::from_utf8(run(&bytes?, false)?).ok()
+}
+
+/// Ten random characters: short enough to type on a phone, far too many to guess over a network.
+pub fn new_key() -> Option<String> {
+    let mut bytes = [0; 5];
+    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?;
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]

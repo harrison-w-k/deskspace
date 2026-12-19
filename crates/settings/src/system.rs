@@ -76,3 +76,16 @@ pub fn pick_file() -> Option<PathBuf> {
     .join()
     .ok()?
 }
+
+/// This PC's address on Tailscale, if that is running, and on the network.
+pub fn addresses() -> (Option<String>, Option<String>) {
+    // Connecting a UDP socket only picks a route; nothing is sent.
+    let towards = |there: &str| {
+        let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+        socket.connect((there, 9)).ok()?;
+        Some(socket.local_addr().ok()?.ip().to_string())
+    };
+    let network = towards("192.0.2.1");
+    // Tailscale's own DNS address, which only Tailscale routes differently.
+    (towards("100.100.100.100").filter(|a| Some(a) != network.as_ref()), network)
+}

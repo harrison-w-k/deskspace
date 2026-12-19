@@ -65,7 +65,10 @@ Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wal
 | plus a Wallpaper Engine scene | +130-170 MB | +1-5% |
 | plus the head tracker (a separate Python program) | about 830 MB reserved, 125 MB in use | +11% |
 | plus a 4K 30 fps video | +124-134 MB, and 240 MB of shared GPU memory | +5-12% |
-| Settings window, while open | +55 MB | |
+| Settings window, while open | +80-110 MB | |
+| In goodnight | 6 MB in all | 0% |
+
+On three screens an effect adds about 127 MB (Room and Sunset grid 197 MB) and 2-9% of one core.
 
 ## Building
 

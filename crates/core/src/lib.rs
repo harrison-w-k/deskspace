@@ -3,6 +3,7 @@ pub mod http;
 pub mod layout;
 pub mod lbm;
 pub mod monitor;
+pub mod package;
 pub mod secret;
 pub mod startup;
 

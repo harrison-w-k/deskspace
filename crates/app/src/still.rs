@@ -107,7 +107,7 @@ pub fn run() -> Result<()> {
 /// Draws every monitor's part into `folder`, one PNG each, in the order of `mons`.
 pub fn render(config: &Config, mons: &[Monitor], folder: &Path, name: &str) -> Result<Vec<PathBuf>> {
     let gpu = Gpu::new()?;
-    let mut source = gpu.open(&config.wallpaper)?;
+    let mut source = gpu.open(config, mons)?;
     if let Source::Video(v) = &mut source {
         v.next(|_| true)?;
     }
@@ -142,7 +142,7 @@ fn save(gpu: &Gpu, source: &Source, part: &Part, eye: view::Eye, file: &Path) ->
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
         gpu.device.CreateTexture2D(&desc, None, Some(&mut readable))?;
         let (drawn, readable): (ID3D11Texture2D, ID3D11Texture2D) = (made(drawn)?, made(readable)?);
-        gpu.draw(source, part, eye, &gpu.target(&drawn)?);
+        gpu.draw(source, part, eye, &gpu.target(&drawn)?)?;
         gpu.ctx.CopyResource(&readable, &drawn);
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         gpu.ctx.Map(&readable, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
@@ -182,7 +182,7 @@ mod tests {
 
     /// Renders a three-screen desk without needing the screens. Needs a GPU, so it only runs on request:
     /// `DESKSPACE_OUT=folder cargo test -p deskspace desk -- --ignored`
-    /// `DESKSPACE_FILE` picks a video or image instead of the Aurora effect.
+    /// `DESKSPACE_FILE` picks a video, image, effect or scene instead of Aurora; `DESKSPACE_ONE` draws one screen.
     #[test]
     #[ignore]
     fn desk() {
@@ -203,14 +203,16 @@ mod tests {
             mon((307, -1080, 1920, 1080), (-95.0, -336.0, 527.0, 296.0)),
             mon((0, 0, 2560, 1600), (0.0, 0.0, 344.0, 215.0)),
         ];
+        let mons = if std::env::var("DESKSPACE_ONE").is_ok() { &mons[2..] } else { &mons[..] };
         let wallpaper = match std::env::var("DESKSPACE_FILE") {
             Ok(f) if f.ends_with(".mp4") => Wallpaper::Video { path: f.into() },
+            Ok(f) if f.ends_with(".pkg") => Wallpaper::Scene { path: f.into() },
             Ok(f) if config::EFFECTS.contains(&f.as_str()) => Wallpaper::Effect { name: f },
             Ok(f) => Wallpaper::Image { path: f.into() },
             Err(_) => Wallpaper::Effect { name: "Aurora".into() },
         };
         let out = PathBuf::from(std::env::var("DESKSPACE_OUT").expect("set DESKSPACE_OUT"));
-        let files = render(&Config { wallpaper, ..Default::default() }, &mons, &out, "desk").unwrap();
+        let files = render(&Config { wallpaper, ..Default::default() }, mons, &out, "desk").unwrap();
         assert!(files.iter().all(|f| f.metadata().unwrap().len() > 1000));
     }
 }

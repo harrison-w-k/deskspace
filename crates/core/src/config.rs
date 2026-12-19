@@ -11,6 +11,8 @@ pub enum Wallpaper {
     Image { path: PathBuf },
     Video { path: PathBuf },
     Effect { name: String },
+    /// A Wallpaper Engine scene: its `scene.pkg`.
+    Scene { path: PathBuf },
 }
 
 /// Built-in effects, in the order the shader numbers them.

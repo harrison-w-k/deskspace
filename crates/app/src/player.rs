@@ -58,7 +58,7 @@ pub fn run() -> Result<()> {
     let mons = placed_monitors(&config);
     let mut view = View::new(&config, &mons);
     let gpu = Gpu::new()?;
-    let mut source = gpu.open(&config.wallpaper)?;
+    let mut source = gpu.open(&config, &mons)?;
     desktop::register_wall_class()?;
     let mut screens = vec![];
     for m in &mons {
@@ -102,6 +102,11 @@ pub fn run() -> Result<()> {
                 *time = EFFECT_START + (frames * step) as f32 / SECOND as f32;
                 frames * step
             }
+            Source::Scene(scene) => {
+                frames += 1;
+                scene.time = EFFECT_START + (frames * step) as f32 / SECOND as f32;
+                frames * step
+            }
             Source::Image { .. } => {
                 frames += 1;
                 frames * step
@@ -118,11 +123,16 @@ pub fn run() -> Result<()> {
             None => {}
         }
         let turned = view.update();
+        let moving = match &source {
+            Source::Image { .. } => false,
+            Source::Scene(s) => s.moving,
+            _ => true,
+        };
         for (i, s) in screens.iter_mut().enumerate() {
             let seen = on & (1 << i.min(7)) != 0;
             // A picture only changes with the point of view.
-            if seen && (turned || !s.shown || !matches!(source, Source::Image { .. })) {
-                gpu.draw(&source, &s.part, view.eye(), &s.target);
+            if seen && (turned || !s.shown || moving) {
+                gpu.draw(&source, &s.part, view.eye(), &s.target)?;
                 unsafe {
                     s.chain.Present(0, DXGI_PRESENT(0)).ok()?;
                     if !s.shown {

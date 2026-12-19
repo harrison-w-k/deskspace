@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod system;
+mod workshop;
 
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, Rect, WM_RELOAD, Wallpaper, WidgetKind,
@@ -46,6 +47,8 @@ struct Settings {
     searching: Option<Receiver<Result<Vec<City>, String>>>,
     calendar_text: String,
     calendar_note: Option<String>,
+    workshop: Vec<(String, Wallpaper)>,
+    finding: Receiver<Vec<(String, Wallpaper)>>,
 }
 
 fn main() -> eframe::Result {
@@ -98,7 +101,11 @@ fn style(s: &mut egui::Style) {
 impl Settings {
     fn new() -> Self {
         let config = Config::load();
+        let (found, finding) = channel();
+        std::thread::spawn(move || found.send(workshop::installed()));
         Self {
+            workshop: vec![],
+            finding,
             tab: Tab::Screens,
             mons: placed_monitors(&config),
             saved: config.clone(),
@@ -249,12 +256,18 @@ impl Settings {
             "Wallpaper",
             "One picture or video across every screen at true scale, with the space between screens left out.",
         );
+        if let Ok(found) = self.finding.try_recv() {
+            self.workshop = found;
+        }
+        let title = self.workshop.iter().find(|(_, w)| *w == self.config.wallpaper).map(|(title, _)| title.clone());
         let current = match &self.config.wallpaper {
+            _ if title.is_some() => title.clone().unwrap_or_default(),
             Wallpaper::Windows => "Windows' own wallpaper".to_string(),
             Wallpaper::Image { path } | Wallpaper::Video { path } => {
                 path.file_name().unwrap_or_default().to_string_lossy().into_owned()
             }
             Wallpaper::Effect { name } => format!("{name} effect"),
+            Wallpaper::Scene { .. } => "A Wallpaper Engine scene".to_string(),
         };
         ui.horizontal(|ui| {
             ui.label("Now showing");
@@ -283,12 +296,29 @@ impl Settings {
                 }
             }
         });
-        let framed = matches!(self.config.wallpaper, Wallpaper::Image { .. } | Wallpaper::Video { .. });
+        if !self.workshop.is_empty() {
+            ui.horizontal(|ui| {
+                let label = ui.label("From Wallpaper Engine").id;
+                let shown = title.as_deref().unwrap_or("Choose one...");
+                let list = egui::ComboBox::from_id_salt("workshop").selected_text(shown).width(380.0).truncate();
+                list.show_ui(ui, |ui| {
+                    for (title, wallpaper) in &self.workshop {
+                        ui.selectable_value(&mut self.config.wallpaper, wallpaper.clone(), title);
+                    }
+                })
+                .response
+                .labelled_by(label);
+            });
+        }
+        if matches!(self.config.wallpaper, Wallpaper::Scene { .. }) {
+            quiet(ui, "Scenes show their pictures and the most used effects, but not yet particles, text, sound or scripts.");
+        }
+        let framed = !matches!(self.config.wallpaper, Wallpaper::Windows | Wallpaper::Effect { .. });
         let follows = self.config.follow != Follow::Nothing;
         let moving = match self.config.wallpaper {
             Wallpaper::Windows => false,
             Wallpaper::Image { .. } => follows,
-            Wallpaper::Video { .. } | Wallpaper::Effect { .. } => true,
+            Wallpaper::Video { .. } | Wallpaper::Effect { .. } | Wallpaper::Scene { .. } => true,
         };
         ui.separator();
         ui.add_enabled_ui(framed, |ui| {

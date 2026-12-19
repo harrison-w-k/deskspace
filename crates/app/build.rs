@@ -11,11 +11,19 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
 }
 
 fn main() {
-    println!("cargo::rerun-if-changed=shaders/wallpaper.hlsl");
+    println!("cargo::rerun-if-changed=shaders");
     println!("cargo::rerun-if-changed=../../assets/deskspace.ico");
-    let source = fs::read("shaders/wallpaper.hlsl").unwrap();
     let out = env::var("OUT_DIR").unwrap();
-    for entry in ["vs_main", "ps_image", "ps_video", "ps_effect"] {
+    let all = [
+        ("wallpaper", "vs_main"),
+        ("wallpaper", "ps_image"),
+        ("wallpaper", "ps_video"),
+        ("wallpaper", "ps_effect"),
+        ("scene", "vs_layer"),
+        ("scene", "ps_layer"),
+    ];
+    for (file, entry) in all {
+        let source = fs::read(format!("shaders/{file}.hlsl")).unwrap();
         let name = format!("{entry}\0");
         let target = if entry.starts_with("vs") { s!("vs_5_0") } else { s!("ps_5_0") };
         let (mut code, mut errors) = (None, None);
@@ -23,7 +31,7 @@ fn main() {
             D3DCompile(
                 source.as_ptr().cast(),
                 source.len(),
-                s!("wallpaper.hlsl"),
+                None,
                 None,
                 None,
                 PCSTR(name.as_ptr()),

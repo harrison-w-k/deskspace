@@ -277,7 +277,7 @@ impl App {
         match self.config.wallpaper {
             Wallpaper::Windows => false,
             Wallpaper::Image { .. } => self.config.follow != Follow::Nothing,
-            Wallpaper::Video { .. } | Wallpaper::Effect { .. } => true,
+            Wallpaper::Video { .. } | Wallpaper::Effect { .. } | Wallpaper::Scene { .. } => true,
         }
     }
 
@@ -291,7 +291,7 @@ impl App {
 
         // Draw new stills only if something they show has changed.
         let file = match &self.config.wallpaper {
-            Wallpaper::Image { path } | Wallpaper::Video { path } => {
+            Wallpaper::Image { path } | Wallpaper::Video { path } | Wallpaper::Scene { path } => {
                 path.metadata().and_then(|m| m.modified()).ok()
             }
             _ => None,

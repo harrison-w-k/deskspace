@@ -1,6 +1,7 @@
 //! Draws the part of an image, video or effect that one monitor shows.
 
 use crate::{
+    scene::Scene,
     video::Video,
     view::{DISTANCE, Eye},
 };
@@ -53,6 +54,7 @@ pub enum Source {
     Image { view: ID3D11ShaderResourceView, size: (f64, f64), depth: Option<ID3D11ShaderResourceView> },
     Video(Video),
     Effect { index: u32, time: f32 },
+    Scene(Box<Scene>),
 }
 
 pub struct Gpu {
@@ -130,8 +132,8 @@ impl Gpu {
         }
     }
 
-    pub fn open(&self, wallpaper: &Wallpaper) -> Result<Source> {
-        match wallpaper {
+    pub fn open(&self, config: &Config, mons: &[Monitor]) -> Result<Source> {
+        match &config.wallpaper {
             Wallpaper::Windows => Err(E_FAIL.into()),
             Wallpaper::Image { path } => {
                 let (view, size) = self.load_image(path)?;
@@ -145,6 +147,15 @@ impl Gpu {
                 index: EFFECTS.iter().position(|e| e == name).unwrap_or(0) as u32,
                 time: EFFECT_START,
             }),
+            Wallpaper::Scene { path } => {
+                let canvas = bounds(mons.iter().map(|m| m.mm));
+                // Pixels of the sharpest monitor that one of the scene covers.
+                let density = |size| {
+                    let part = |m: &Monitor| m.px.w as f64 / (self::crop(canvas, m.mm, size, framing(config)).w * size.0);
+                    mons.iter().map(part).fold(0.0, f64::max)
+                };
+                Ok(Source::Scene(Box::new(Scene::open(self, path, EFFECT_START, density)?)))
+            }
         }
     }
 
@@ -153,52 +164,8 @@ impl Gpu {
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             let file = HSTRING::from(path);
             let decoder = wic.CreateDecoderFromFilename(&file, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-            let first = decoder.GetFrame(0)?;
-            let mut source: IWICBitmapSource = first.cast()?;
-            let (mut w, mut h) = (0, 0);
-            source.GetSize(&mut w, &mut h)?;
             // GPUs take textures up to 16384 across; 8192 is already far more than the screens show.
-            let shrink = (8192.0 / w.max(h) as f64).min(1.0);
-            if shrink < 1.0 {
-                (w, h) = (((w as f64 * shrink) as u32).max(1), ((h as f64 * shrink) as u32).max(1));
-                let scaler = wic.CreateBitmapScaler()?;
-                scaler.Initialize(&source, w, h, WICBitmapInterpolationModeFant)?;
-                source = scaler.cast()?;
-            }
-            let converter = wic.CreateFormatConverter()?;
-            converter.Initialize(
-                &source,
-                &GUID_WICPixelFormat32bppBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )?;
-            source = converter.cast()?;
-            // Phone photos are stored sideways with a note saying which way is up.
-            let mut tag = PROPVARIANT::default();
-            let turned = first
-                .GetMetadataQueryReader()
-                .and_then(|m| m.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut tag))
-                .ok()
-                .and_then(|_| u16::try_from(&tag).ok());
-            let turn = match turned {
-                Some(3) => WICBitmapTransformRotate180,
-                Some(6) => WICBitmapTransformRotate90,
-                Some(8) => WICBitmapTransformRotate270,
-                _ => WICBitmapTransformRotate0,
-            };
-            if turn != WICBitmapTransformRotate0 {
-                // Rotating needs random access, which a streaming decoder only fakes slowly.
-                let cached = wic.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?;
-                let rotator = wic.CreateBitmapFlipRotator()?;
-                rotator.Initialize(&cached, turn)?;
-                source = rotator.cast()?;
-                source.GetSize(&mut w, &mut h)?;
-            }
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
-            source.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
-
+            let (pixels, w, h) = read(&wic, &decoder, 8192)?;
             let mut texture = None;
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
@@ -221,13 +188,61 @@ impl Gpu {
         }
     }
 
+    /// A PNG or JPEG in memory, as BGRA no larger than `most` on either side.
+    pub fn decode(&self, file: &[u8], most: u32) -> Result<(Vec<u8>, u32, u32)> {
+        unsafe {
+            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let stream = wic.CreateStream()?;
+            stream.InitializeFromMemory(file)?;
+            let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+            read(&wic, &decoder, most)
+        }
+    }
+
+    /// A picture that never changes, at one size only.
+    pub fn texture(&self, format: DXGI_FORMAT, w: u32, h: u32, stride: u32, data: &[u8]) -> Result<ID3D11ShaderResourceView> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), SysMemPitch: stride, SysMemSlicePitch: 0 };
+        let (mut texture, mut view) = (None, None);
+        unsafe {
+            self.device.CreateTexture2D(&desc, Some(&data), Some(&mut texture))?;
+            self.device.CreateShaderResourceView(&made::<ID3D11Texture2D>(texture)?, None, Some(&mut view))?;
+        }
+        made(view)
+    }
+
     pub fn target(&self, texture: &ID3D11Texture2D) -> Result<ID3D11RenderTargetView> {
         let mut view = None;
         unsafe { self.device.CreateRenderTargetView(texture, None, Some(&mut view))? };
         made(view)
     }
 
-    pub fn draw(&self, source: &Source, part: &Part, eye: Eye, target: &ID3D11RenderTargetView) {
+    pub fn draw(&self, source: &Source, part: &Part, eye: Eye, target: &ID3D11RenderTargetView) -> Result<()> {
+        let viewport = D3D11_VIEWPORT {
+            Width: part.pixels.0 as f32,
+            Height: part.pixels.1 as f32,
+            MaxDepth: 1.0,
+            ..Default::default()
+        };
+        unsafe {
+            self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.RSSetViewports(Some(&[viewport]));
+        }
+        if let Source::Scene(scene) = source {
+            scene.draw(self, part, eye, target)?;
+            unsafe { self.ctx.OMSetRenderTargets(None, None) };
+            return Ok(());
+        }
         let mut frame = Frame {
             crop: f32s(part.crop),
             place: f32s(part.place),
@@ -254,24 +269,70 @@ impl Gpu {
                     (frame.effect, frame.time) = (*index, *time);
                     &self.ps_effect
                 }
+                Source::Scene(_) => unreachable!(),
             };
             self.ctx.UpdateSubresource(&self.frame, 0, None, (&raw const frame).cast(), 0, 0);
             self.ctx.PSSetConstantBuffers(0, Some(&[Some(self.frame.clone())]));
             self.ctx.VSSetShader(&self.vs, None);
             self.ctx.PSSetShader(shader, None);
-            self.ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                Width: part.pixels.0 as f32,
-                Height: part.pixels.1 as f32,
-                MaxDepth: 1.0,
-                ..Default::default()
-            }]));
             self.ctx.OMSetRenderTargets(Some(&[Some(target.clone())]), None);
             self.ctx.Draw(3, 0);
             // A decoder can't write to a texture that is still bound.
             self.ctx.PSSetShaderResources(0, Some(&[None, None]));
             self.ctx.OMSetRenderTargets(None, None);
         }
+        Ok(())
+    }
+}
+
+/// The first picture of a file, upright, as BGRA.
+unsafe fn read(wic: &IWICImagingFactory, decoder: &IWICBitmapDecoder, most: u32) -> Result<(Vec<u8>, u32, u32)> {
+    unsafe {
+        let first = decoder.GetFrame(0)?;
+        let mut source: IWICBitmapSource = first.cast()?;
+        let (mut w, mut h) = (0, 0);
+        source.GetSize(&mut w, &mut h)?;
+        let shrink = (most as f64 / w.max(h) as f64).min(1.0);
+        if shrink < 1.0 {
+            (w, h) = (((w as f64 * shrink) as u32).max(1), ((h as f64 * shrink) as u32).max(1));
+            let scaler = wic.CreateBitmapScaler()?;
+            scaler.Initialize(&source, w, h, WICBitmapInterpolationModeFant)?;
+            source = scaler.cast()?;
+        }
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            &source,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        source = converter.cast()?;
+        // Phone photos are stored sideways with a note saying which way is up.
+        let mut tag = PROPVARIANT::default();
+        let turned = first
+            .GetMetadataQueryReader()
+            .and_then(|m| m.GetMetadataByName(w!("/app1/ifd/{ushort=274}"), &mut tag))
+            .ok()
+            .and_then(|_| u16::try_from(&tag).ok());
+        let turn = match turned {
+            Some(3) => WICBitmapTransformRotate180,
+            Some(6) => WICBitmapTransformRotate90,
+            Some(8) => WICBitmapTransformRotate270,
+            _ => WICBitmapTransformRotate0,
+        };
+        if turn != WICBitmapTransformRotate0 {
+            // Rotating needs random access, which a streaming decoder only fakes slowly.
+            let cached = wic.CreateBitmapFromSource(&source, WICBitmapCacheOnLoad)?;
+            let rotator = wic.CreateBitmapFlipRotator()?;
+            rotator.Initialize(&cached, turn)?;
+            source = rotator.cast()?;
+            source.GetSize(&mut w, &mut h)?;
+        }
+        let mut pixels = vec![0u8; w as usize * h as usize * 4];
+        source.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok((pixels, w, h))
     }
 }
 
@@ -279,13 +340,23 @@ fn f32s(r: Rect) -> [f32; 4] {
     [r.x as f32, r.y as f32, r.w as f32, r.h as f32]
 }
 
+fn framing(config: &Config) -> Framing {
+    let f = config.framing;
+    if config.follow == Follow::Nothing {
+        return f;
+    }
+    // Keep a border out of sight on every side, for the picture to move into.
+    let k = 1.0 / SPARE;
+    Framing { zoom: f.zoom * SPARE, pan_x: f.pan_x * k, pan_y: f.pan_y * k }
+}
+
 /// What one monitor shows.
 pub struct Part {
-    crop: Rect,
-    place: Rect,
-    canvas: [f32; 2],
+    pub crop: Rect,
+    pub place: Rect,
+    pub canvas: [f32; 2],
     /// Spare picture around all monitors, as a fraction of it, to move into when the point of view does.
-    slack: [f32; 2],
+    pub slack: [f32; 2],
     /// Size it is drawn at.
     pub pixels: (u32, u32),
 }
@@ -298,13 +369,9 @@ impl Part {
             Source::Image { size, .. } => *size,
             Source::Video(v) => (v.size.0 as f64, v.size.1 as f64),
             Source::Effect { .. } => (canvas.w, canvas.h),
+            Source::Scene(s) => s.size,
         };
-        let mut framing = config.framing;
-        if config.follow != Follow::Nothing {
-            // Keep a border out of sight on every side, for the picture to move into.
-            let k = 1.0 - 1.0 / SPARE;
-            framing = Framing { zoom: framing.zoom * SPARE, pan_x: framing.pan_x * (1.0 - k), pan_y: framing.pan_y * (1.0 - k) };
-        }
+        let framing = self::framing(config);
         let whole = self::crop(canvas, canvas, picture, framing);
         let slack = [whole.x.min(1.0 - whole.right()).max(0.0) as f32, whole.y.min(1.0 - whole.bottom()).max(0.0) as f32];
         let crop = self::crop(canvas, m.mm, picture, framing);

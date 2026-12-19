@@ -8,6 +8,7 @@ mod desktop;
 mod gpu;
 mod media;
 mod player;
+mod scene;
 mod spectrum;
 mod still;
 mod video;

@@ -46,8 +46,8 @@ impl Drop for Listener {
 }
 
 impl Listener {
-    /// `changed` is called whenever there are new bars to draw.
-    pub fn start(monitor: Monitor, changed: impl Fn() + Send + 'static) -> Self {
+    /// `changed` is called whenever there are new bars to draw. With little `jitter` they ease up and down.
+    pub fn start(monitor: Monitor, jitter: f32, changed: impl Fn() + Send + 'static) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             waiting: AtomicU32::new(0),
@@ -65,7 +65,7 @@ impl Listener {
             while !s.stop.load(Relaxed) {
                 // Only the volume meter is read while it's quiet: an open recording could keep the PC awake.
                 if !desktop::covered(std::slice::from_ref(&monitor))[0] && playing().unwrap_or(false) {
-                    if let Err(e) = listen(&s, &monitor, &show) {
+                    if let Err(e) = listen(&s, &monitor, jitter, &show) {
                         eprintln!("listening: {e}");
                     }
                     show(&[0.0; BARS]);
@@ -94,7 +94,7 @@ fn playing() -> Result<bool> {
 }
 
 /// Draws until told to stop, the screen is covered, or it has been quiet for three seconds.
-fn listen(s: &Shared, monitor: &Monitor, show: &impl Fn(&Bars)) -> Result<()> {
+fn listen(s: &Shared, monitor: &Monitor, jitter: f32, show: &impl Fn(&Bars)) -> Result<()> {
     unsafe {
         let client: IAudioClient = speakers()?.Activate(CLSCTX_ALL, None)?;
         // One channel of floats at a known rate; Windows converts whatever the speakers use.
@@ -113,7 +113,7 @@ fn listen(s: &Shared, monitor: &Monitor, show: &impl Fn(&Bars)) -> Result<()> {
         let capture: IAudioCaptureClient = client.GetService()?;
         client.Start()?;
 
-        let mut analyser = Analyser::new();
+        let mut analyser = Analyser::new(jitter);
         let mut sound = [0.0f32; WINDOW];
         let (mut heard, mut looked) = (Instant::now(), Instant::now());
         while !s.stop.load(Relaxed) && heard.elapsed() < Duration::from_secs(3) {
@@ -153,11 +153,15 @@ struct Analyser {
     bars: Bars,
     /// The loudest recent bar. Others are drawn relative to it, so quiet music fills the widget too.
     loudest: f32,
+    /// How much of the way up a bar goes at once, and how far down.
+    rise: f32,
+    fall: f32,
 }
 
 impl Analyser {
-    fn new() -> Self {
-        Self { bars: [0.0; BARS], loudest: 0.0 }
+    fn new(jitter: f32) -> Self {
+        // As made, at 0.6: up at once, and down nearly as fast, so it twitches with every beat.
+        Self { bars: [0.0; BARS], loudest: 0.0, rise: (0.3 + 1.2 * jitter).min(1.0), fall: 0.03 + 0.25 * jitter }
     }
 
     fn bars(&mut self, sound: &[f32; WINDOW]) -> &Bars {
@@ -182,8 +186,7 @@ impl Analyser {
         for (bar, n) in self.bars.iter_mut().zip(now) {
             // 45 dB from bottom to top.
             let level = (1.0 + 20.0 * (n / self.loudest).max(1e-6).log10() / 45.0).clamp(0.0, 1.0);
-            // Up at once, and down nearly as fast, so the line twitches with every beat.
-            *bar = level.max(*bar - 0.18).max(0.0);
+            *bar = if level > *bar { *bar + (level - *bar) * self.rise } else { level.max(*bar - self.fall) };
         }
         &self.bars
     }
@@ -227,7 +230,7 @@ mod tests {
         // Bar i starts at 40 * 350^(i/32) Hz.
         for (hz, loud) in [(100.0f32, 0.5), (1000.0, 0.0005), (8000.0, 0.5)] {
             let want = ((hz / 40.0).ln() / 350f32.ln() * BARS as f32) as i32;
-            let mut a = Analyser::new();
+            let mut a = Analyser::new(0.6);
             let bars = *a.bars(&tone(hz, loud));
             let top = (0..BARS).max_by(|&x, &y| bars[x].total_cmp(&bars[y])).unwrap() as i32;
             assert!((top - want).abs() <= 1, "{hz} Hz lit bar {top}, not {want}");
@@ -259,12 +262,12 @@ mod tests {
             },
             ..mons[0].clone()
         };
-        let mut listener = Listener::start(nowhere.clone(), || {});
+        let mut listener = Listener::start(nowhere.clone(), 0.6, || {});
         for i in 0..24 {
             if i == 8 {
                 // As after a settings change.
                 drop(listener);
-                listener = Listener::start(nowhere.clone(), || {});
+                listener = Listener::start(nowhere.clone(), 0.6, || {});
                 println!("started over");
             }
             sleep(Duration::from_millis(500));

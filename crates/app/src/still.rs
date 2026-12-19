@@ -15,7 +15,7 @@ use std::{
 };
 use windows::{
     Win32::{
-        Foundation::GENERIC_WRITE,
+        Foundation::{GENERIC_READ, GENERIC_WRITE},
         Graphics::{Direct3D11::*, Dxgi::Common::*, Imaging::*},
         System::Com::*,
         UI::Shell::*,
@@ -153,6 +153,57 @@ fn save(gpu: &Gpu, source: &Source, part: &Part, eye: view::Eye, file: &Path) ->
     }
 }
 
+/// The file Windows shows on a monitor.
+pub fn shown(monitor: &str) -> Result<String> {
+    unsafe {
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+        desktop.GetWallpaper(&HSTRING::from(monitor)).map(take)
+    }
+}
+
+/// The most striking colour of a picture, worked out from a copy of 64 by 64 pixels. None if it is all greys.
+pub fn tone(file: &str) -> Option<u32> {
+    const SIDE: u32 = 64;
+    let mut pixels = vec![0u8; (SIDE * SIDE * 4) as usize];
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let open = wic.CreateDecoderFromFilename(&HSTRING::from(file), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand);
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler.Initialize(&open.ok()?.GetFrame(0).ok()?, SIDE, SIDE, WICBitmapInterpolationModeFant).ok()?;
+        let rgb = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGR, &scaler).ok()?;
+        rgb.CopyPixels(std::ptr::null(), SIDE * 4, &mut pixels).ok()?;
+    }
+    striking(&pixels)
+}
+
+fn striking(pixels: &[u8]) -> Option<u32> {
+    // Strong colours count for more. Each hue's share, and its red, green and blue.
+    let mut hues = [[0f32; 4]; 24];
+    for p in pixels.chunks_exact(4) {
+        let [b, g, r] = [p[0], p[1], p[2]].map(|c| c as f32);
+        let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+        let strong = most - least;
+        if strong < 20.0 {
+            continue;
+        }
+        let hue = match most {
+            m if m == r => (g - b) / strong + 6.0,
+            m if m == g => (b - r) / strong + 2.0,
+            _ => (r - g) / strong + 4.0,
+        };
+        let weight = (strong / 255.0).powi(2);
+        for (sum, part) in hues[(hue * 4.0) as usize % 24].iter_mut().zip([1.0, r, g, b]) {
+            *sum += weight * part;
+        }
+    }
+    // A hue together with the two beside it, as a colour rarely stops where one of these does.
+    let near = |i: usize, part: usize| [23, 0, 1].map(|by| hues[(i + by) % 24][part]).iter().sum::<f32>();
+    let best = (0..24).max_by(|&a, &b| near(a, 0).total_cmp(&near(b, 0)))?;
+    let all = near(best, 0);
+    let [r, g, b] = [1, 2, 3].map(|part| (near(best, part) / all.max(1e-6)) as u32);
+    (all > 0.001 * pixels.len() as f32 / 4.0).then_some(r << 16 | g << 8 | b)
+}
+
 pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Result<()> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -179,6 +230,27 @@ pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Res
 mod tests {
     use super::*;
     use deskspace_core::{Px, Rect};
+
+    #[test]
+    fn the_striking_colour_is_the_strong_one() {
+        // Mostly dull blue-grey, some orange of two kinds, and one green pixel (blue, green, red).
+        let dull = [[60u8, 45, 40, 0]; 80].as_flattened().to_vec();
+        let bright = [[[20u8, 120, 240, 0]; 8], [[30, 140, 250, 0]; 8]].as_flattened().as_flattened().to_vec();
+        let green = vec![0u8, 255, 0, 0];
+        let [_, r, g, b] = striking(&[dull.clone(), bright, green].concat()).unwrap().to_be_bytes();
+        assert!((238..252).contains(&r) && (118..142).contains(&g) && b < 32, "{r} {g} {b}");
+        assert_eq!(striking(&[128; 400]), None);
+
+        // And from a real file: a green band across grey.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let file = std::env::temp_dir().join(format!("deskspace-tone-{}.png", std::process::id()));
+        let pixels: Vec<_> = (0..200 * 100).flat_map(|i| if i < 200 * 20 { [40u8, 200, 60, 255] } else { [90; 4] }).collect();
+        write_png(&file, 200, 100, 800, &pixels).unwrap();
+        let found = tone(&file.to_string_lossy());
+        let _ = fs::remove_file(&file);
+        let [_, r, g, b] = found.unwrap().to_be_bytes();
+        assert!(r.abs_diff(60) < 12 && g.abs_diff(200) < 12 && b.abs_diff(40) < 12, "{r} {g} {b}");
+    }
 
     /// Renders a three-screen desk without needing the screens. Needs a GPU, so it only runs on request:
     /// `DESKSPACE_OUT=folder cargo test -p deskspace desk -- --ignored`

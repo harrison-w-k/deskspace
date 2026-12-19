@@ -5,6 +5,7 @@ mod calendar;
 mod claude;
 mod cursor;
 mod desktop;
+mod figure;
 mod gpu;
 mod media;
 mod phone;

@@ -3,13 +3,13 @@
 use crate::{
     calendar, claude,
     cursor::Cursor,
-    desktop, media, phone, spectrum, vitals, weather,
+    desktop, media, phone, spectrum, still, vitals, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
 use chrono::{Local, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Follow, Phone},
+    config::{Face, Follow, Phone, Tone},
     layout::{Px, Zone},
     place, placed_monitors, secret,
 };
@@ -55,6 +55,7 @@ const TIMER_WATCH: usize = 2;
 const TIMER_REBUILD: usize = 3;
 const TIMER_RESTACK: usize = 4;
 const TIMER_SETTLED: usize = 5;
+const TIMER_SECOND: usize = 6;
 
 const HOTKEY_GOODNIGHT: i32 = 1;
 const HOTKEY_CURSOR: i32 = 2;
@@ -75,6 +76,8 @@ enum News {
     Media(Option<media::Media>),
     Phone(u8),
     Vitals(vitals::Vitals),
+    /// The picture on the main monitor and its most striking colour.
+    Tone(String, Option<u32>),
 }
 
 struct Widget {
@@ -112,6 +115,10 @@ struct App {
     vitals: Option<(vitals::Watcher, bool)>,
     phone: Option<phone::Listener>,
     watching_media: bool,
+    /// The clock shows seconds, and is painted at each.
+    ticking: bool,
+    /// What `News::Tone` last said.
+    tone: (String, Option<u32>),
     taskbar_created: u32,
 }
 
@@ -206,6 +213,8 @@ pub fn run() -> Result<()> {
             vitals: None,
             phone: None,
             watching_media: false,
+            ticking: false,
+            tone: Default::default(),
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         app.tray_icon();
@@ -364,9 +373,11 @@ impl App {
                 self.state.still_of.clear(); // try again next time
                 let _ = self.state.save();
             }
+            self.look_at_wallpaper();
         }
         self.listen();
         self.watch_vitals();
+        self.tick();
         let play = self.animated()
             && !(self.battery || self.locked || self.display_off || self.goodnight || self.paused)
             && (self.still.is_none() || self.player.is_some())
@@ -392,9 +403,9 @@ impl App {
         let widget = self.widgets.iter().find(|w| w.kind == WidgetKind::Visualizer);
         match widget.filter(|_| !(self.battery || self.locked || self.display_off || self.goodnight)) {
             Some(w) if self.listener.is_none() => {
-                let post = self.post();
+                let (post, jitter) = (self.post(), self.config.sound.jitter);
                 self.listener =
-                    Some(spectrum::Listener::start(self.mons[w.monitor].clone(), move || post.send(WM_BARS)));
+                    Some(spectrum::Listener::start(self.mons[w.monitor].clone(), jitter, move || post.send(WM_BARS)));
             }
             None if self.listener.take().is_some() => {
                 self.data.bars = Default::default();
@@ -416,6 +427,60 @@ impl App {
             }
             None => self.vitals = None,
             _ => {}
+        }
+    }
+
+    /// Paints the clock every second only while someone can see the seconds. Otherwise it goes by minutes.
+    fn tick(&mut self) {
+        let shown = self.config.clock_seconds && self.config.face != Face::Words;
+        let clock = self.widgets.iter().find(|w| w.kind == WidgetKind::Clock).filter(|_| shown);
+        let awake = !(self.battery || self.locked || self.display_off || self.goodnight);
+        let on = awake && clock.is_some_and(|w| !desktop::covered(std::slice::from_ref(&self.mons[w.monitor]))[0]);
+        let changed = on != self.ticking;
+        self.ticking = on;
+        if on {
+            let left = 1000 - Local::now().timestamp_subsec_millis().min(999);
+            unsafe { SetTimer(Some(self.hwnd), TIMER_SECOND, left + 10, None) };
+        } else if changed {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), TIMER_SECOND);
+            }
+        }
+        if changed {
+            self.paint(|k| k == WidgetKind::Clock);
+        }
+    }
+
+    /// The highlight colour.
+    fn tone(&self) -> u32 {
+        match self.config.style.tone {
+            Tone::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
+            Tone::Wallpaper if self.tone.1.is_some() => widgets::visible(self.tone.1.unwrap_or_default()),
+            _ => widgets::accent(),
+        }
+    }
+
+    /// Finds the wallpaper's colour, if that is wanted and the picture is another one than before.
+    fn look_at_wallpaper(&self) {
+        let main = self.mons.iter().find(|m| m.primary).or(self.mons.first());
+        let Some(main) = main.filter(|_| self.config.style.tone == Tone::Wallpaper) else { return };
+        let (post, main, known) = (self.post(), main.path.clone(), self.tone.0.clone());
+        background(move || {
+            if let Ok(file) = still::shown(&main)
+                && file != known
+            {
+                let tone = still::tone(&file);
+                post.news(News::Tone(file, tone));
+            }
+        });
+    }
+
+    /// Takes on the highlight colour, if it is another one now.
+    fn recolor(&mut self) {
+        let tone = self.tone();
+        if tone != self.data.accent && self.painter.is_some() {
+            self.data.accent = tone;
+            self.painter = Painter::new(&self.config.style, tone).ok();
         }
     }
 
@@ -512,7 +577,8 @@ impl App {
 
     fn build_widgets(&mut self) {
         (self.listener, self.vitals) = (None, None); // their monitors may have changed
-        self.data.accent = widgets::accent();
+        self.data.accent = self.tone();
+        self.look_at_wallpaper();
         for w in self.widgets.drain(..) {
             unsafe {
                 let _ = DestroyWindow(w.hwnd);
@@ -593,7 +659,7 @@ impl App {
     fn paint(&self, only: impl Fn(WidgetKind) -> bool) {
         let Some(painter) = &self.painter else { return };
         let scene =
-            Scene { config: &self.config, data: &self.data, now: Local::now(), goodnight: self.goodnight };
+            Scene { config: &self.config, data: &self.data, now: Local::now(), goodnight: self.goodnight, seconds: self.ticking };
         for w in &self.widgets {
             if only(w.kind) && (!self.goodnight || w.kind == WidgetKind::Goodnight) {
                 let _ = painter.paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
@@ -642,8 +708,14 @@ impl App {
     }
 
     fn receive(&mut self, news: News) {
-        let soon = Instant::now() + Duration::from_secs(50);
+        let (soon, places) = (Instant::now() + Duration::from_secs(50), self.places());
         let kind = match news {
+            News::Tone(file, tone) => {
+                self.tone = (file, tone);
+                self.recolor();
+                self.paint_all();
+                return;
+            }
             News::Weather(w) => {
                 if w.is_err() {
                     self.due.insert(WidgetKind::Weather, soon);
@@ -694,8 +766,8 @@ impl App {
             }
         };
         self.paint(|k| k == kind);
-        if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude | WidgetKind::Phone) {
-            self.place_widgets(); // their height follows what they show
+        if self.places() != places {
+            self.place_widgets(); // some heights follow what is shown
         }
     }
 
@@ -715,6 +787,7 @@ impl App {
             }
         }
         use WidgetKind::*;
+        self.tick(); // an uncovered clock may have gone unnoticed
         self.paint(|k| matches!(k, Clock | Date | Calendar | Claude | Phone));
         self.refresh();
     }
@@ -773,11 +846,7 @@ impl App {
         }
         self.decide();
         if !self.locked && !self.display_off {
-            let accent = widgets::accent();
-            if accent != self.data.accent && self.painter.is_some() {
-                self.data.accent = accent;
-                self.painter = Painter::new(&self.config.style, accent).ok();
-            }
+            self.recolor();
             self.paint_all();
             self.refresh();
         }
@@ -868,9 +937,18 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_TIMER => match w.0 {
                 TIMER_MINUTE => drop(with_app(App::every_minute)),
                 TIMER_WATCH => drop(with_app(App::decide)),
+                TIMER_SECOND => drop(with_app(|a| {
+                    a.tick();
+                    if a.ticking {
+                        a.paint(|k| k == WidgetKind::Clock);
+                    }
+                })),
                 id @ (TIMER_RESTACK | TIMER_SETTLED) => {
                     let _ = KillTimer(Some(hwnd), id);
-                    with_app(|a| a.restack());
+                    with_app(|a| {
+                        a.restack();
+                        a.tick(); // the clock may have been covered or uncovered
+                    });
                 }
                 _ => {
                     let _ = KillTimer(Some(hwnd), TIMER_REBUILD);

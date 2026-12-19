@@ -156,12 +156,12 @@ impl Painter {
         if kind == WidgetKind::Goodnight {
             // Nearly black while the screens are, so it can be found again without lighting up the room.
             if !s.goodnight {
-                self.round((0.0, 0.0, w, h), w / 2.0, 0x10131A, 0.66)?;
+                self.round((0.0, 0.0, w, h), w / 2.0, 0x10131A, 0.80)?;
             }
             let (color, alpha) = if s.goodnight { (0x3A3F4A, 0.6) } else { (WHITE, 0.92) };
             return self.icon("\u{E708}", (0.0, 0.0, w, h), 20.0, color, alpha);
         }
-        self.round((0.0, 0.0, w, h), 16.0, 0x10131A, 0.66)?;
+        self.round((0.0, 0.0, w, h), 16.0, 0x10131A, 0.80)?;
         let line = |y: f32, h: f32| (18.0, y, w - 36.0, h);
         match kind {
             WidgetKind::Clock => {

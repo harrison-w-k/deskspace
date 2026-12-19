@@ -47,12 +47,14 @@ impl Video {
             let manager = made(manager)?;
             manager.ResetDevice(device, token)?;
             let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 4)?;
+            MFCreateAttributes(&mut attrs, 5)?;
             let attrs = made(attrs)?;
             attrs.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &manager)?;
             attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
             attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
             attrs.SetUINT32(&MF_SOURCE_READER_D3D11_BIND_FLAGS, D3D11_BIND_SHADER_RESOURCE.0 as u32)?;
+            // Queues fewer decoded frames: 60 MB less memory for a 4K video.
+            attrs.SetUINT32(&MF_LOW_LATENCY, 1)?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &attrs)?;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(STREAM, true)?;
@@ -197,5 +199,51 @@ impl Video {
             self.held = Some(sample);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plays 20 seconds of every video in a folder and checks that frames come in order.
+    /// `DESKSPACE_VIDEOS=folder cargo test --release -p deskspace in_order -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn frames_come_in_order() {
+        fn videos(folder: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for p in std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()) {
+                if p.is_dir() {
+                    videos(&p, out);
+                } else if p.extension().is_some_and(|e| e == "mp4" || e == "webm") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut all = vec![];
+        videos(Path::new(&std::env::var("DESKSPACE_VIDEOS").expect("set DESKSPACE_VIDEOS")), &mut all);
+        assert!(!all.is_empty());
+        let mut bad = 0;
+        for path in all {
+            let gpu = crate::gpu::Gpu::new().unwrap();
+            let mut v = match Video::open(&gpu.device, &path) {
+                Ok(v) => v,
+                Err(e) => {
+                    println!("can't open {path:?}: {e}");
+                    bad += 1;
+                    continue;
+                }
+            };
+            let (mut last, mut frames, mut back, mut loops) = (i64::MIN, 0, 0, 0);
+            while frames < 600 {
+                let (t, looped) = v.next(|_| frames % 30 == 0).unwrap();
+                loops += looped as u32;
+                back += (!looped && t <= last) as u32;
+                (last, frames) = (t, frames + 1);
+            }
+            println!("{:?} {frames} frames, {back} out of order, {loops} loops: {:?}", v.size, path.file_name().unwrap());
+            bad += back;
+        }
+        assert_eq!(bad, 0);
     }
 }

@@ -86,21 +86,24 @@ pub fn black_window(m: &Monitor) -> Result<HWND> {
     }
 }
 
-/// Puts a window just above the desktop and below everything else, anything lowered before it included.
+/// Puts a window just above the desktop, below anything lowered before it.
 pub fn lower(hwnd: HWND) {
     unsafe {
-        // Desktop replacements keep a see-through window over the real desktop. Below it, ours would
-        // still be seen but never clicked.
+        // Usually the desktop is at the bottom, but Show Desktop can lift it above open windows instead of
+        // minimizing them, so it is looked for everywhere.
         let mut floor = GetDesktopWindow();
+        let mut directly_above = false;
         let mut next = GetTopWindow(None).and_then(|top| GetWindow(top, GW_HWNDLAST));
         while let Ok(w) = next {
             let mut pid = 0;
             GetWindowThreadProcessId(w, Some(&mut pid));
-            if IsWindowVisible(w).as_bool() && pid != std::process::id() {
-                if !is_desktop(w) {
-                    break;
+            if IsWindowVisible(w).as_bool() && !IsIconic(w).as_bool() && pid != std::process::id() {
+                // Desktop replacements keep a see-through window over the real desktop. Below it, ours would
+                // still be seen but never clicked.
+                directly_above = is_shell(w) || directly_above && is_desktop(w);
+                if directly_above {
+                    floor = w;
                 }
-                floor = w;
             }
             next = GetWindow(w, GW_HWNDPREV);
         }
@@ -113,12 +116,17 @@ pub fn lower(hwnd: HWND) {
     }
 }
 
+/// Explorer's own desktop.
+fn is_shell(hwnd: HWND) -> bool {
+    let mut class = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut class) } as usize;
+    matches!(String::from_utf16_lossy(&class[..len]).as_str(), "Progman" | "WorkerW")
+}
+
 /// Explorer's desktop, or a replacement: a tool window without a title bar that fills a monitor.
-pub fn is_desktop(hwnd: HWND) -> bool {
+fn is_desktop(hwnd: HWND) -> bool {
     unsafe {
-        let mut class = [0u16; 32];
-        let len = GetClassNameW(hwnd, &mut class) as usize;
-        if matches!(String::from_utf16_lossy(&class[..len]).as_str(), "Progman" | "WorkerW") {
+        if is_shell(hwnd) {
             return true;
         }
         let style = WINDOW_STYLE(GetWindowLongPtrW(hwnd, GWL_STYLE) as u32);

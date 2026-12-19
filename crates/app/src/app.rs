@@ -3,10 +3,10 @@
 use crate::{
     calendar, claude,
     cursor::Cursor,
-    desktop, media, weather,
+    desktop, media, spectrum, weather,
     widgets::{self, COVER, Data, Painter, Scene},
 };
-use chrono::{Local, NaiveTime, Timelike};
+use chrono::{Local, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind, config::Position, layout::Zone,
     placed_monitors, secret,
@@ -41,6 +41,8 @@ const WM_TRAY: u32 = WM_APP + 2;
 /// A background thread has something new: lparam is a boxed `News`.
 const WM_NEWS: u32 = WM_APP + 3;
 const WM_MEDIA_CHANGED: u32 = WM_APP + 4;
+/// The visualizer has new bars.
+const WM_BARS: u32 = WM_APP + 8;
 /// Something about power, the lock screen or the display changed. Posted, so it is never handled mid-change.
 const WM_SYSTEM: u32 = WM_APP + 5;
 /// A widget was clicked (lparam: where) or moved. wparam is its window.
@@ -51,6 +53,7 @@ const TIMER_MINUTE: usize = 1;
 const TIMER_WATCH: usize = 2;
 const TIMER_REBUILD: usize = 3;
 const TIMER_RESTACK: usize = 4;
+const TIMER_SETTLED: usize = 5;
 
 const HOTKEY_GOODNIGHT: i32 = 1;
 const HOTKEY_CURSOR: i32 = 2;
@@ -61,13 +64,13 @@ const MENU_PAUSE: usize = 3;
 const MENU_CURSOR: usize = 4;
 const MENU_QUIT: usize = 5;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const WIDGET_CLASS: PCWSTR = w!("DeskSpaceWidget");
 
 enum News {
     Weather(std::result::Result<weather::Weather, String>),
     Calendar(std::result::Result<Vec<calendar::Event>, String>),
-    Claude(Box<claude::Counter>, claude::Usage),
+    Claude(std::result::Result<claude::Limits, String>),
     Media(Option<media::Media>),
 }
 
@@ -100,7 +103,7 @@ struct App {
     painter: Option<Painter>,
     data: Data,
     due: BTreeMap<WidgetKind, Instant>,
-    counter: Option<Box<claude::Counter>>,
+    listener: Option<spectrum::Listener>,
     watching_media: bool,
     taskbar_created: u32,
 }
@@ -191,7 +194,7 @@ pub fn run() -> Result<()> {
             painter: None,
             data: Data::default(),
             due: BTreeMap::new(),
-            counter: Some(Box::default()),
+            listener: None,
             watching_media: false,
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
@@ -333,6 +336,7 @@ impl App {
                 let _ = self.state.save();
             }
         }
+        self.listen();
         let play = self.animated()
             && !(self.battery || self.locked || self.display_off || self.goodnight || self.paused)
             && self.still.is_none()
@@ -350,6 +354,23 @@ impl App {
             } else {
                 let _ = KillTimer(Some(self.hwnd), TIMER_WATCH);
             }
+        }
+    }
+
+    /// Listens for the visualizer only while someone could see it.
+    fn listen(&mut self) {
+        let widget = self.widgets.iter().find(|w| w.kind == WidgetKind::Visualizer);
+        match widget.filter(|_| !(self.battery || self.locked || self.display_off || self.goodnight)) {
+            Some(w) if self.listener.is_none() => {
+                let post = self.post();
+                self.listener =
+                    Some(spectrum::Listener::start(self.mons[w.monitor].clone(), move || post.send(WM_BARS)));
+            }
+            None if self.listener.take().is_some() => {
+                self.data.bars = Default::default();
+                self.paint(|k| k == WidgetKind::Visualizer);
+            }
+            _ => {}
         }
     }
 
@@ -429,6 +450,7 @@ impl App {
     // Widgets
 
     fn build_widgets(&mut self) {
+        self.listener = None; // its monitor may have changed
         for w in self.widgets.drain(..) {
             unsafe {
                 let _ = DestroyWindow(w.hwnd);
@@ -553,7 +575,7 @@ impl App {
         }
         // On battery everything is looked up a quarter as often.
         let slower = if self.battery { 4 } else { 1 };
-        for (kind, minutes) in [(WidgetKind::Weather, 15), (WidgetKind::Calendar, 5), (WidgetKind::Claude, 2)] {
+        for (kind, minutes) in [(WidgetKind::Weather, 15), (WidgetKind::Calendar, 5), (WidgetKind::Claude, 10)] {
             let shown = self.config.widgets.contains_key(&kind);
             if !shown || self.due.get(&kind).is_some_and(|&at| Instant::now() < at) {
                 continue;
@@ -572,18 +594,7 @@ impl App {
                         post.news(News::Calendar(url.and_then(|u| calendar::fetch(&u, now))));
                     });
                 }
-                _ => {
-                    // Still out if the last count is running.
-                    let Some(mut counter) = self.counter.take() else { continue };
-                    background(move || {
-                        let logs = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
-                            .join(".claude")
-                            .join("projects");
-                        let midnight = now.with_time(NaiveTime::MIN).earliest().unwrap_or(now).timestamp();
-                        let usage = counter.update(&logs, now.timestamp(), midnight);
-                        post.news(News::Claude(counter, usage));
-                    });
-                }
+                _ => background(move || post.news(News::Claude(claude::fetch()))),
             }
         }
     }
@@ -610,12 +621,19 @@ impl App {
                 }
                 WidgetKind::Calendar
             }
-            News::Claude(counter, usage) => {
-                self.counter = Some(counter);
-                if self.data.claude.as_ref() == Some(&usage) {
-                    return;
+            News::Claude(c) => {
+                // Ask again as soon as a limit has reset.
+                if let Some(wait) = c.as_ref().ok().and_then(|l| l.next_reset()).map(|t| t - Local::now())
+                    && let Ok(wait) = (wait + chrono::Duration::seconds(5)).to_std()
+                    && let Some(due) = self.due.get_mut(&WidgetKind::Claude)
+                {
+                    *due = (*due).min(Instant::now() + wait);
                 }
-                self.data.claude = Some(usage);
+                // A failed look-up leaves the last answer up, until a reset makes it wrong.
+                let holds = |l: &claude::Limits| l.next_reset().is_some_and(|t| t > Local::now());
+                if c.is_ok() || !matches!(&self.data.claude, Some(Ok(l)) if holds(l)) {
+                    self.data.claude = Some(c);
+                }
                 WidgetKind::Claude
             }
             News::Media(m) => {
@@ -624,8 +642,8 @@ impl App {
             }
         };
         self.paint(|k| k == kind);
-        if kind == WidgetKind::Calendar {
-            self.place_widgets(); // its height follows the number of events
+        if matches!(kind, WidgetKind::Calendar | WidgetKind::Claude) {
+            self.place_widgets(); // their height follows what they show
         }
     }
 
@@ -644,7 +662,7 @@ impl App {
                 self.place_widgets();
             }
         }
-        self.paint(|k| matches!(k, WidgetKind::Clock | WidgetKind::Date | WidgetKind::Calendar));
+        self.paint(|k| matches!(k, WidgetKind::Clock | WidgetKind::Date | WidgetKind::Calendar | WidgetKind::Claude));
         self.refresh();
     }
 
@@ -684,6 +702,10 @@ impl App {
         };
         self.state.positions.insert(kind, place);
         let _ = self.state.save();
+        if kind == WidgetKind::Visualizer {
+            self.listener = None;
+            self.listen();
+        }
         self.paint(|k| k == kind); // the monitor's scaling may differ
         self.place_widgets();
     }
@@ -787,19 +809,21 @@ fn toggle_cursor(a: &mut App) {
     a.set_cursor();
 }
 
-/// A desktop that gets activated can rise above the widgets. Give it a moment to settle, then restack.
+/// Showing the desktop and leaving it both reorder windows. Restack soon after, and again once
+/// Windows has surely finished.
 unsafe extern "system" fn foreground_changed(
     _: HWINEVENTHOOK,
     _: u32,
-    hwnd: HWND,
+    _: HWND,
     _: i32,
     _: i32,
     _: u32,
     _: u32,
 ) {
-    if desktop::is_desktop(hwnd) {
-        with_app(|a| unsafe { SetTimer(Some(a.hwnd), TIMER_RESTACK, 150, None) });
-    }
+    with_app(|a| unsafe {
+        SetTimer(Some(a.hwnd), TIMER_RESTACK, 150, None);
+        SetTimer(Some(a.hwnd), TIMER_SETTLED, 1000, None);
+    });
 }
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -812,8 +836,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             WM_TIMER => match w.0 {
                 TIMER_MINUTE => drop(with_app(App::every_minute)),
                 TIMER_WATCH => drop(with_app(App::decide)),
-                TIMER_RESTACK => {
-                    let _ = KillTimer(Some(hwnd), TIMER_RESTACK);
+                id @ (TIMER_RESTACK | TIMER_SETTLED) => {
+                    let _ = KillTimer(Some(hwnd), id);
                     with_app(|a| a.restack());
                 }
                 _ => {
@@ -832,6 +856,12 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 _ => {}
             },
             WM_MEDIA_CHANGED => drop(with_app(|a| a.read_media())),
+            WM_BARS => drop(with_app(|a| {
+                if let Some(l) = &a.listener {
+                    a.data.bars = l.bars();
+                    a.paint(|k| k == WidgetKind::Visualizer);
+                }
+            })),
             WM_CLICKED => drop(with_app(|a| a.clicked(HWND(w.0 as _), l))),
             WM_MOVED => drop(with_app(|a| a.moved(HWND(w.0 as _)))),
             WM_SYSTEM => {

@@ -22,6 +22,7 @@ pub enum WidgetKind {
     Clock,
     Date,
     Media,
+    Visualizer,
     Weather,
     Claude,
     Calendar,
@@ -29,14 +30,23 @@ pub enum WidgetKind {
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 7] =
-        [Self::Clock, Self::Date, Self::Media, Self::Weather, Self::Claude, Self::Calendar, Self::Goodnight];
+    pub const ALL: [WidgetKind; 8] = [
+        Self::Clock,
+        Self::Date,
+        Self::Media,
+        Self::Visualizer,
+        Self::Weather,
+        Self::Claude,
+        Self::Calendar,
+        Self::Goodnight,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Clock => "Clock",
             Self::Date => "Date",
             Self::Media => "Now playing",
+            Self::Visualizer => "Audio visualizer",
             Self::Weather => "Weather",
             Self::Claude => "Claude usage",
             Self::Calendar => "Google Calendar",

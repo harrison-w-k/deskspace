@@ -17,7 +17,10 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Wallpaper**: a picture, a video, or a built-in effect. Wallpaper Engine's *video* wallpapers are ordinary
   files under `steamapps/workshop/content/431960`. Its *scene* and *web* wallpapers are not supported.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
-- **Claude usage** counts tokens in this PC's Claude Code logs. It can't see plan limits or other devices.
+- **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
+  it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
+- **Audio visualizer** shows whatever the PC is playing. It stops when it's quiet, covered by a maximized app,
+  on battery or in goodnight.
 
 Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wallpaper from before DeskSpace.
 
@@ -26,6 +29,7 @@ Settings are in `%USERPROFILE%\.deskspace`. "Use Windows' own" puts back the wal
 | | Private RAM | CPU (one core) |
 |---|---|---|
 | Widgets, still wallpaper | 13 MB | under 1% |
+| plus the visualizer, while sound plays | +1 MB | +6% |
 | plus an effect | +39 MB | +2-3% |
 | plus a 4K 30 fps video | +124-134 MB, and 240 MB of shared GPU memory | +5-12% |
 | Settings window, while open | +55 MB | |

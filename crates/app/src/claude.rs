@@ -1,167 +1,116 @@
-//! Counts tokens from the logs Claude Code keeps on this PC. Nothing leaves it.
+//! Plan limits, asked from Claude Code itself with its `/usage` command. That command is answered without
+//! calling a model, so it uses none of the plan, and DeskSpace never sees the login.
 
-use serde::Deserialize;
+use crate::app::CREATE_NO_WINDOW;
+use chrono::{DateTime, Datelike, Duration, Local, NaiveDateTime, NaiveTime, TimeZone};
 use std::{
-    collections::HashMap,
-    fs::{self, File},
-    hash::{DefaultHasher, Hash, Hasher},
-    io::{BufRead, BufReader, Seek, SeekFrom},
-    path::{Path, PathBuf},
-    time::{Duration, SystemTime},
+    io::Read,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::Instant,
 };
 
-const DAY: i64 = 86_400;
-
-/// Tokens written and newly read. Cached re-reads are left out: they dwarf everything else.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Usage {
-    pub five_hours: u64,
-    pub today: u64,
-    /// The last seven days, today last.
-    pub days: [u64; 7],
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    /// Percent of the limit used.
+    pub used: u32,
+    pub resets: Option<DateTime<Local>>,
 }
 
-#[derive(Default)]
-pub struct Counter {
-    /// How far into each log has been read.
-    files: HashMap<PathBuf, u64>,
-    /// Message -> when, tokens. A message is logged once per part, so the largest count wins.
-    seen: HashMap<u64, (i64, u32)>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits {
+    pub five_hours: Option<Limit>,
+    pub week: Option<Limit>,
 }
 
-#[derive(Deserialize)]
-struct Line {
-    timestamp: chrono::DateTime<chrono::Utc>,
-    message: Message,
-}
-#[derive(Deserialize)]
-struct Message {
-    id: String,
-    usage: Tokens,
-}
-#[derive(Deserialize)]
-struct Tokens {
-    #[serde(default)]
-    input_tokens: u64,
-    #[serde(default)]
-    output_tokens: u64,
-    #[serde(default)]
-    cache_creation_input_tokens: u64,
+impl Limits {
+    pub fn next_reset(&self) -> Option<DateTime<Local>> {
+        [&self.five_hours, &self.week].into_iter().flatten().filter_map(|l| l.resets).min()
+    }
 }
 
-impl Counter {
-    /// `midnight` is the start of today, both in seconds since 1970.
-    pub fn update(&mut self, folder: &Path, now: i64, midnight: i64) -> Usage {
-        let oldest = midnight - 6 * DAY;
-        self.scan(folder, oldest);
-        self.seen.retain(|_, (t, _)| *t >= oldest);
-        let mut u = Usage::default();
-        for &(t, n) in self.seen.values() {
-            if t > now - 5 * 3600 {
-                u.five_hours += n as u64;
-            }
-            // Days are counted back from today's midnight; a clock change shifts them an hour at most.
-            let day = 6 + (t - midnight).div_euclid(DAY).min(0);
-            u.days[day.clamp(0, 6) as usize] += n as u64;
+pub fn fetch() -> Result<Limits, String> {
+    let installed = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(r".local\bin\claude.exe");
+    let program = if installed.exists() { installed } else { "claude.exe".into() };
+    let mut child = Command::new(program)
+        // If some later version took "/usage" for a question, the cheapest model and the cap keep it to a cent.
+        .args(["-p", "/usage", "--safe-mode", "--tools", "", "--no-session-persistence"])
+        .args(["--model", "haiku", "--max-budget-usd", "0.01"])
+        .current_dir(std::env::temp_dir())
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Claude Code isn't installed")?;
+    let started = Instant::now();
+    // The answer is far smaller than the pipe's buffer, so it can be read once the program has ended.
+    while matches!(child.try_wait(), Ok(None)) {
+        if started.elapsed().as_secs() > 60 {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Claude Code didn't answer".into());
         }
-        u.today = u.days[6];
-        u
+        std::thread::sleep(std::time::Duration::from_millis(200));
     }
-
-    fn scan(&mut self, folder: &Path, oldest: i64) {
-        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(oldest.max(0) as u64);
-        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                self.scan(&path, oldest);
-            } else if path.extension().is_some_and(|e| e == "jsonl") && meta.modified().is_ok_and(|m| m >= since) {
-                let from = self.files.get(&path).copied().unwrap_or(0);
-                if meta.len() != from {
-                    // A file that got shorter was rewritten: read it again.
-                    let from = if meta.len() < from { 0 } else { from };
-                    if let Ok(end) = self.read(&path, from) {
-                        self.files.insert(path, end);
-                    }
-                }
-            }
-        }
-    }
-
-    fn read(&mut self, path: &Path, mut at: u64) -> std::io::Result<u64> {
-        let mut file = BufReader::new(File::open(path)?);
-        file.seek(SeekFrom::Start(at))?;
-        let mut line = vec![];
-        loop {
-            line.clear();
-            file.read_until(b'\n', &mut line)?;
-            // A line still being written is left for next time.
-            if line.last() != Some(&b'\n') {
-                return Ok(at);
-            }
-            at += line.len() as u64;
-            // Cheap test first: most of the log is conversation, not usage.
-            if !line.windows(15).any(|w| w == b"\"output_tokens\"") {
-                continue;
-            }
-            if let Ok(l) = serde_json::from_slice::<Line>(&line) {
-                let mut key = DefaultHasher::new();
-                l.message.id.hash(&mut key);
-                let u = l.message.usage;
-                let tokens = (u.input_tokens + u.output_tokens + u.cache_creation_input_tokens) as u32;
-                let slot = self.seen.entry(key.finish()).or_insert((l.timestamp.timestamp(), 0));
-                slot.1 = slot.1.max(tokens);
-            }
-        }
-    }
+    let mut text = String::new();
+    let _ = child.stdout.take().ok_or("no answer")?.read_to_string(&mut text);
+    parse(&text, Local::now()).ok_or("Sign in to Claude Code".into())
 }
 
-/// 1234567 -> "1.2M"
-pub fn short(n: u64) -> String {
-    match n {
-        0..1_000 => n.to_string(),
-        1_000..999_500 => format!("{:.0}K", n as f64 / 1e3),
-        _ => format!("{:.1}M", n as f64 / 1e6),
-    }
+fn parse(text: &str, now: DateTime<Local>) -> Option<Limits> {
+    let limit = |start: &str| {
+        let line = text.lines().find_map(|l| l.trim().strip_prefix(start))?;
+        let used = line.split_once("% used")?.0.trim().parse::<f32>().ok()?.round() as u32;
+        let resets = line.split_once("resets ").and_then(|(_, when)| reset_time(when, now));
+        Some(Limit { used, resets })
+    };
+    let limits = Limits { five_hours: limit("Current session:"), week: limit("Current week (all models):") };
+    (limits.five_hours.is_some() || limits.week.is_some()).then_some(limits)
+}
+
+/// "Dec 23, 9am (America/Los_Angeles)", or "3:20am (...)" without a day.
+fn reset_time(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    let (when, zone) = text.trim().trim_end_matches(')').split_once(" (")?;
+    let zone: chrono_tz::Tz = zone.parse().ok()?;
+    let now = now.with_timezone(&zone);
+    let (day, time) = when.rsplit_once(", ").map_or((None, when), |(d, t)| (Some(d), t));
+    let time = if time.contains(':') { time.to_string() } else { time.replace("am", ":00am").replace("pm", ":00pm") };
+    let time = NaiveTime::parse_from_str(&time, "%I:%M%p").ok()?;
+    let on = |date: chrono::NaiveDate| zone.from_local_datetime(&NaiveDateTime::new(date, time)).earliest();
+    let found = match day {
+        Some(day) => {
+            let in_year = |y: i32| chrono::NaiveDate::parse_from_str(&format!("{day} {y}"), "%b %d %Y").ok().and_then(on);
+            // No year is given; around New Year it is the next one.
+            in_year(now.year()).filter(|t| *t > now - Duration::days(30)).or_else(|| in_year(now.year() + 1))
+        }
+        None => on(now.date_naive()).filter(|t| *t > now).or_else(|| on(now.date_naive() + Duration::days(1))),
+    };
+    found.map(|t| t.with_timezone(&Local))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
-    fn counts_each_message_once_and_picks_up_where_it_left_off() {
-        let dir = std::env::temp_dir().join(format!("deskspace-claude-{}", std::process::id()));
-        let sub = dir.join("project");
-        fs::create_dir_all(&sub).unwrap();
-        let midnight = chrono::Utc::now().timestamp() / DAY * DAY;
-        let now = midnight + 12 * 3600;
-        let line = |id: &str, ago: i64, out: u64| {
-            let t = chrono::DateTime::from_timestamp(now - ago, 0).unwrap().to_rfc3339();
-            format!(
-                r#"{{"type":"assistant","timestamp":"{t}","message":{{"id":"{id}","model":"m","usage":{{"input_tokens":10,"cache_read_input_tokens":999999,"cache_creation_input_tokens":100,"output_tokens":{out}}}}}}}"#
-            ) + "\n"
-        };
-        let file = sub.join("a.jsonl");
-        let mut text = line("a", 60, 5) + &line("a", 59, 50) + &line("b", 8 * 3600, 90) + &line("c", 2 * DAY, 890);
-        text += "{\"type\":\"user\",\"message\":\"about \\\"output_tokens\\\"\"}\n";
-        let late = line("d", 30, 190);
-        fs::write(&file, text + &late[..40]).unwrap();
+    fn reads_limits_and_reset_times() {
+        let la = chrono_tz::America::Los_Angeles;
+        let at = |y, m, d, h, min| la.with_ymd_and_hms(y, m, d, h, min, 0).unwrap().with_timezone(&Local);
+        let text = "You are currently using your subscription to power your Claude Code usage\n\n\
+            Current session: 17% used · 55m of 5h · resets Dec 19, 3:20am (America/Los_Angeles)\n\
+            Current week (all models): 9% used · day 3 of 7 · resets Dec 23, 9am (America/Los_Angeles)\n\
+            Current week (Opus): 50% used · resets Dec 23, 9am (America/Los_Angeles)\n";
+        let l = parse(text, at(2026, 12, 18, 23, 15)).unwrap();
+        assert_eq!(l.five_hours, Some(Limit { used: 17, resets: Some(at(2026, 12, 19, 3, 20)) }));
+        assert_eq!(l.week, Some(Limit { used: 9, resets: Some(at(2026, 12, 23, 9, 0)) }));
+        assert_eq!(l.next_reset(), Some(at(2026, 12, 19, 3, 20)));
 
-        let mut c = Counter::default();
-        let u = c.update(&dir, now, midnight);
-        assert_eq!((u.five_hours, u.today, u.days), (160, 360, [0, 0, 0, 0, 1000, 0, 360]));
-        // The half-written line is finished.
-        File::options().append(true).open(&file).unwrap().write_all(&late.as_bytes()[40..]).unwrap();
-        assert_eq!(c.update(&dir, now, midnight).five_hours, 460);
-        assert_eq!(c.update(&dir, now, midnight).five_hours, 460);
-        fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn short_numbers() {
-        let got: Vec<_> = [7, 1_000, 45_600, 999_600, 12_340_000].map(short).into();
-        assert_eq!(got, ["7", "1K", "46K", "1.0M", "12.3M"]);
+        let r = |text, now| reset_time(text, now).unwrap();
+        assert_eq!(r("Jan 2, 12pm (America/Los_Angeles)", at(2026, 12, 30, 8, 0)), at(2027, 1, 2, 12, 0));
+        assert_eq!(r("1:05am (America/Los_Angeles)", at(2026, 12, 18, 23, 0)), at(2026, 12, 19, 1, 5));
+        assert_eq!(parse("Current session: 0% used\n", at(2026, 12, 18, 23, 0)).unwrap().five_hours.unwrap().resets, None);
+        assert_eq!(parse("Please log in", at(2026, 12, 18, 23, 0)), None);
     }
 }

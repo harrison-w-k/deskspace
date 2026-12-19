@@ -10,7 +10,7 @@ and a widgets app. The point is RAM and CPU.
 - On battery: always the most efficient mode.
 - Goodnight: pure black wallpapers, for an OLED laptop panel that cannot be switched off.
   Its button sits on one chosen monitor.
-- Widgets: clock, date, media, weather, Claude usage, Google Calendar.
+- Widgets: clock, date, media, audio visualizer, weather, Claude plan limits, Google Calendar.
 - Background app, with a popup window to work on it.
 - Later: ShadowDesk head-tracking parallax, phone widgets, 3D space, scene files.
 
@@ -41,7 +41,10 @@ Monitor identity matches Little Big Mouse's, so its saved layouts are used until
 
 ### Widgets
 Small layered windows at the bottom of the window stack, redrawn only when their content changes.
-- Claude usage is counted from Claude Code's local logs. Plan-limit percentages are not in them.
+- Claude plan limits come from `claude -p /usage`, which answers without calling a model. DeskSpace never touches
+  the login. The text is meant for people, so a later Claude Code may change it; `claude::parse` is the place to fix.
+  The status line gets the same numbers as JSON, but only while a terminal session runs, and it is often taken.
+- The visualizer records the speakers' output (WASAPI loopback) only while the volume meter shows sound.
 - Calendar takes a secret iCal address or ShadowDesk's Apps Script address, stored encrypted (DPAPI).
 
 ## Found while testing live
@@ -50,6 +53,8 @@ Small layered windows at the bottom of the window stack, redrawn only when their
   the icons. `desktop::anchor` is that window, fully see-through.
 - Behind the icons only GPU-presented content shows, so goodnight's black sits above the icons instead.
 - Desktop replacements such as rustyfiles keep a see-through window over the desktop that takes clicks.
-  `desktop::lower` places widgets just above it, again each time a desktop is activated.
+  `desktop::lower` places widgets just above it, again after each window switch.
+- Show Desktop sometimes minimizes windows and sometimes lifts the desktop above them, so the desktop is not
+  always at the bottom of the window stack.
 - `MF_LOW_LATENCY` saves 60 MB RAM and 75 MB GPU memory on 4K video. `frames_come_in_order` checks its one
   risk, frames out of order.

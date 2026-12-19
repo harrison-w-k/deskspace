@@ -2,11 +2,12 @@
 
 use crate::{
     calendar::Event,
-    claude::{Usage, short},
+    claude::{Limit, Limits},
     media::{Command, Media},
+    spectrum::Bars,
     weather::Weather,
 };
-use chrono::{DateTime, Datelike, Duration, Local};
+use chrono::{DateTime, Local};
 use deskspace_core::{Config, WidgetKind};
 use windows::{
     Win32::{
@@ -27,13 +28,16 @@ use windows_numerics::Vector2;
 pub struct Data {
     pub weather: Option<std::result::Result<Weather, String>>,
     pub calendar: Option<std::result::Result<Vec<Event>, String>>,
-    pub claude: Option<Usage>,
+    pub claude: Option<std::result::Result<Limits, String>>,
+    pub bars: Bars,
     pub media: Option<Media>,
 }
 
 pub const COVER: f32 = 64.0;
 const WHITE: u32 = 0xFFFFFF;
 const CLAUDE: u32 = 0xD97757;
+const NEARLY_OUT: u32 = 0xF04B4B;
+const SOUND: u32 = 0x56CCA4;
 const PLAIN_EVENT: u32 = 0x4B99D2;
 
 type Box4 = (f32, f32, f32, f32);
@@ -45,7 +49,11 @@ pub fn size(kind: WidgetKind, data: &Data) -> (f32, f32) {
         WidgetKind::Date => (300.0, 52.0),
         WidgetKind::Weather => (300.0, 84.0),
         WidgetKind::Media => (300.0, 88.0),
-        WidgetKind::Claude => (300.0, 104.0),
+        WidgetKind::Visualizer => (300.0, 72.0),
+        WidgetKind::Claude => match &data.claude {
+            Some(Ok(_)) => (300.0, 124.0),
+            _ => (300.0, 52.0),
+        },
         WidgetKind::Calendar => match &data.calendar {
             Some(Ok(events)) if !events.is_empty() => (300.0, 20.0 + 44.0 * events.len().min(5) as f32),
             _ => (300.0, 52.0),
@@ -197,7 +205,24 @@ impl Painter {
                     self.text("Nothing playing", (90.0, 33.0, w - 108.0, 22.0), 14.0, WHITE, 0.6, Style::Normal)?;
                 }
             },
-            WidgetKind::Claude => self.claude(s.data.claude.as_ref(), s.now, w)?,
+            WidgetKind::Visualizer => {
+                // Bars grow both ways from the middle, resting as a row of dots.
+                for (i, &level) in s.data.bars.iter().enumerate() {
+                    let tall = 4.0 + (h - 24.0) * level;
+                    let at = (23.5 + 8.0 * i as f32, (h - tall) / 2.0, 5.0, tall);
+                    self.round(at, 2.5, SOUND, 0.35 + 0.65 * level)?;
+                }
+            }
+            WidgetKind::Claude => match &s.data.claude {
+                None => self.note("Claude", "Loading", w)?,
+                Some(Err(e)) => self.note("Claude", e, w)?,
+                Some(Ok(l)) => {
+                    let parts = [("Claude, 5 hours", &l.five_hours), ("Claude, week", &l.week)];
+                    for (i, (name, limit)) in parts.into_iter().enumerate() {
+                        self.limit(name, limit.as_ref(), 10.0 + 54.0 * i as f32, s, w)?;
+                    }
+                }
+            },
             WidgetKind::Calendar => match (&s.config.calendar, &s.data.calendar) {
                 (None, _) => self.note("Calendar", "Add it in DeskSpace", w)?,
                 (_, None) => self.note("Calendar", "Loading", w)?,
@@ -262,24 +287,22 @@ impl Painter {
         Ok(())
     }
 
-    fn claude(&self, usage: Option<&Usage>, now: DateTime<Local>, w: f32) -> Result<()> {
-        let none = Usage::default();
-        let u = usage.unwrap_or(&none);
-        self.text("Claude tokens", (18.0, 10.0, 150.0, 20.0), 12.0, CLAUDE, 1.0, Style::Bold)?;
-        for (i, (label, n)) in [("5 hours", u.five_hours), ("Today", u.today)].into_iter().enumerate() {
-            let x = 18.0 + 78.0 * i as f32;
-            self.text(&short(n), (x, 34.0, 78.0, 32.0), 22.0, WHITE, 0.96, Style::Normal)?;
-            self.text(label, (x, 66.0, 78.0, 18.0), 12.0, WHITE, 0.6, Style::Normal)?;
+    fn limit(&self, name: &str, limit: Option<&Limit>, y: f32, s: &Scene, w: f32) -> Result<()> {
+        // Once a limit has reset, the old number means nothing.
+        let limit = limit.filter(|l| l.resets.is_none_or(|t| t > s.now));
+        let used = limit.map_or(0, |l| l.used);
+        let wide = w - 36.0;
+        self.text(name, (18.0, y, 150.0, 20.0), 14.0, WHITE, 0.95, Style::Bold)?;
+        self.text(&format!("{used}% used"), (168.0, y, w - 186.0, 20.0), 14.0, WHITE, 0.95, Style::Right)?;
+        self.round((18.0, y + 24.0, wide, 6.0), 3.0, WHITE, 0.12)?;
+        if used > 0 {
+            let filled = (wide * used.min(100) as f32 / 100.0).max(6.0);
+            self.round((18.0, y + 24.0, filled, 6.0), 3.0, if used >= 90 { NEARLY_OUT } else { CLAUDE }, 1.0)?;
         }
-        // The week as bars, today last.
-        let most = u.days.iter().copied().max().unwrap_or(0).max(1) as f32;
-        for (i, &n) in u.days.iter().enumerate() {
-            let (x, tall) = (w - 18.0 - 15.0 * (7 - i) as f32 + 4.0, 3.0 + 45.0 * n as f32 / most);
-            self.round((x, 70.0 - tall, 11.0, tall), 2.5, CLAUDE, if i == 6 { 1.0 } else { 0.5 })?;
-            let day = (now - Duration::days(6 - i as i64)).weekday().to_string();
-            self.text(&day[..1], (x - 3.0, 73.0, 17.0, 16.0), 10.0, WHITE, 0.5, Style::Center)?;
-        }
-        Ok(())
+        let resets = limit.and_then(|l| l.resets).map_or("Starts with your next message".into(), |t| {
+            resets(t, s.now, s.config.clock_24h)
+        });
+        self.text(&resets, (18.0, y + 32.0, wide, 18.0), 12.0, WHITE, 0.65, Style::Normal)
     }
 
     /// A one-line widget with nothing to show yet.
@@ -308,7 +331,6 @@ impl Painter {
             Style::RightBold => {
                 (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_TRAILING)
             }
-            Style::Center => (w!("Segoe UI Variable Text"), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             Style::Light => {
                 (w!("Segoe UI Variable Display"), DWRITE_FONT_WEIGHT_LIGHT, DWRITE_TEXT_ALIGNMENT_LEADING)
             }
@@ -346,7 +368,6 @@ enum Style {
     Light,
     Right,
     RightBold,
-    Center,
     Icon,
 }
 
@@ -380,6 +401,19 @@ fn when(e: &Event, now: DateTime<Local>, h24: bool) -> String {
     }
 }
 
+/// "Resets in 4h 5m, at 3:20 AM", "Resets in 4d 9h, Wed 9:00 AM"
+fn resets(t: DateTime<Local>, now: DateTime<Local>, h24: bool) -> String {
+    // Rounded up, so it never says 0m while there is time left.
+    let minutes = ((t - now).num_seconds() + 59) / 60;
+    let left = match minutes {
+        ..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h {}m", minutes / 60, minutes % 60),
+        _ => format!("{}d {}h", minutes / 1440, minutes % 1440 / 60),
+    };
+    let clock = t.format(if h24 { "%H:%M" } else { "%-I:%M %p" });
+    if minutes < 1440 { format!("Resets in {left}, at {clock}") } else { format!("Resets in {left}, {} {clock}", t.format("%a")) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +436,14 @@ mod tests {
         assert_eq!(when(&e(at(19, 9), at(19, 10), false), now, false), "Tomorrow 9:00 AM");
         assert_eq!(when(&e(at(22, 0), at(23, 0), true), now, false), "Tue");
         assert_eq!(when(&e(at(17, 0), at(20, 0), true), now, false), "Today");
+    }
+
+    #[test]
+    fn resets_read_naturally() {
+        let at = |d, h, m| Local.with_ymd_and_hms(2026, 12, d, h, m, 0).unwrap();
+        let now = at(18, 23, 15);
+        assert_eq!(resets(at(19, 3, 20), now, false), "Resets in 4h 5m, at 3:20 AM");
+        assert_eq!(resets(at(18, 23, 16), now, true), "Resets in 1m, at 23:16");
+        assert_eq!(resets(at(23, 9, 0), now, false), "Resets in 4d 9h, Wed 9:00 AM");
     }
 }

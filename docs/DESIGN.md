@@ -1,0 +1,45 @@
+# DeskSpace design
+
+One lean background app replacing Little Big Mouse, Wallpaper Engine (images, videos, effects)
+and a widgets app. The point is RAM and CPU.
+
+## Decisions
+- Wallpapers: images, videos, built-in effects. Wallpaper Engine "scene" files come later.
+- One image or video spans all screens at true physical scale, gaps between screens included.
+- A screen with a maximized app stops animating; the others keep going.
+- On battery: always the most efficient mode.
+- Goodnight: pure black wallpapers, for an OLED laptop panel that cannot be switched off.
+  Its button sits on one chosen monitor.
+- Widgets: clock, date, media, weather, Claude usage, Google Calendar.
+- Background app, with a popup window to work on it.
+- Later: ShadowDesk head-tracking parallax, phone widgets, 3D space, scene files.
+
+## Approaches considered
+- **Rust + Win32 (picked):** as small as C++, safer, toolchain already installed.
+- C++ + Win32: same footprint, more ways to crash a mouse hook.
+- Tauri/Electron: a web engine alone costs more than the whole target.
+
+## Shape
+Two programs share `deskspace-core` (monitors, layout maths, config):
+- `deskspace.exe`: the background app. No UI toolkit.
+- `deskspace-settings.exe`: the popup. A separate process, so closing it frees all of its memory.
+
+`config.json` is written only by the settings window, `state.json` only by the background app, so
+neither can overwrite the other's changes. Both live in `%USERPROFILE%\.deskspace`.
+
+### Cursor
+A low-level mouse hook on its own thread, installed only with two or more monitors. Geometry is the
+pure function `layout::cross`. Injected input passes through, so ShadowDesk's pointer is unaffected.
+Monitor identity matches Little Big Mouse's, so its saved layouts are used until one is saved here.
+
+### Wallpaper
+- Stills are cropped per monitor, then handed to Windows as the normal wallpaper: no window, no GPU.
+- Videos and effects set a still the same way, then play in windows behind the icons. One decoder
+  feeds every monitor; each draws its own crop.
+- When nothing should animate (battery, lock, display off, all covered, goodnight) the decoder and
+  GPU device are released and the still shows.
+
+### Widgets
+Small layered windows at the bottom of the window stack, redrawn only when their content changes.
+- Claude usage is counted from Claude Code's local logs. Plan-limit percentages are not in them.
+- Calendar takes a secret iCal address or ShadowDesk's Apps Script address, stored encrypted (DPAPI).

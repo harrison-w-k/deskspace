@@ -44,7 +44,7 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
 - **More widgets**: clock (digital, stacked, hands or in words, with seconds if you like, small or as large as the
-  rest; hidden on battery), date, weather with a
+  rest), date, weather with a
   forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
   the month and the year is done.
 - **Habit tracker**: squares for days as on GitHub, greener the more habits were done. Click a habit on the desktop

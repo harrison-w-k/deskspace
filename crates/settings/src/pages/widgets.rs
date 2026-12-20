@@ -224,7 +224,7 @@ impl Settings {
                     let faces = [(Face::Digital, "Digital"), (Face::Stacked, "Stacked"), (Face::Analog, "Hands"), (Face::Words, "Words")];
                     ui::choose(ui, &mut self.config.face, &faces)
                 });
-                ui::row(ui, "Seconds", "Hidden on battery, to save power", |ui| ui::toggle(ui, &mut self.config.clock_seconds, "Seconds"));
+                ui::row(ui, "Seconds", "", |ui| ui::toggle(ui, &mut self.config.clock_seconds, "Seconds"));
                 if self.config.clock_seconds && self.config.face == Face::Digital {
                     ui::row(ui, "Size of the seconds", "", |ui| {
                         ui::choose(ui, &mut self.config.big_seconds, &[(false, "Small"), (true, "Same as the clock")])

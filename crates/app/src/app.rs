@@ -557,7 +557,7 @@ impl App {
     fn tick(&mut self) {
         let shown = self.config.clock_seconds && self.config.face != Face::Words;
         let clock = self.widgets.iter().find(|w| w.kind == WidgetKind::Clock).filter(|_| shown);
-        let awake = !(self.battery || self.locked || self.display_off || self.goodnight);
+        let awake = !(self.locked || self.display_off || self.goodnight);
         let on = awake && clock.is_some_and(|w| !desktop::covered(std::slice::from_ref(&self.mons[w.monitor]))[0]);
         let changed = on != self.ticking;
         self.ticking = on;

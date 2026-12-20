@@ -47,7 +47,6 @@ impl Settings {
         let before = self.config.style.clone();
         let mut s = before.clone();
         ui::card(ui, "Text", "", |ui| {
-            dress::align(ui, &mut s);
             self.text_rows(ui, &mut s);
             dress::shadow(ui, &mut s);
         });
@@ -65,8 +64,6 @@ impl Settings {
     }
 
     fn style_tile(&mut self, ui: &mut Ui, wide: f32, name: &str, style: Style) {
-        // Where text goes is not part of a ready-made style.
-        let style = Style { align: self.config.style.align, ..style };
         let size = vec2(wide, (wide * 0.56).round());
         let chosen = self.config.style == style;
         let inner = ui.new_child(egui::UiBuilder::new());

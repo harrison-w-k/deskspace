@@ -176,7 +176,6 @@ pub struct Style {
     pub italic: bool,
     /// Between letters, as a part of their size, -0.05 to 0.3.
     pub spacing: f32,
-    pub align: Align,
     pub weight: Weight,
     pub capitals: bool,
     pub ink: Ink,
@@ -209,7 +208,6 @@ impl Default for Style {
             digits: None,
             italic: false,
             spacing: 0.0,
-            align: Align::Left,
             weight: Weight::Mixed,
             capitals: false,
             ink: Ink::White,
@@ -439,6 +437,8 @@ pub struct Config {
     pub places: BTreeMap<WidgetKind, Position>,
     /// Widget -> how large, 0.5 to 2.5 (missing: 1).
     pub sizes: BTreeMap<WidgetKind, f32>,
+    /// Widget -> which way its text goes (missing: by its place, see `place::align`).
+    pub aligns: BTreeMap<WidgetKind, Align>,
     pub style: Style,
     /// Widget -> what is different about it. Everything else is as in `style`.
     pub looks: BTreeMap<WidgetKind, Parts>,
@@ -497,6 +497,7 @@ impl Default for Config {
             widgets: FIRST.into_iter().map(|k| (k, None)).collect(),
             places: BTreeMap::new(),
             sizes: BTreeMap::new(),
+            aligns: BTreeMap::new(),
             style: Style::default(),
             looks: BTreeMap::new(),
             keep_fonts: false,
@@ -673,16 +674,16 @@ mod tests {
     fn a_widget_follows_the_others_except_where_it_differs() {
         let mut c = Config::default();
         let clock = WidgetKind::Clock;
-        c.set_look(clock, &Style { align: Align::Center, card: Card::Own([1, 2, 3]), shadow: 0.35, ..Default::default() });
+        c.set_look(clock, &Style { italic: true, card: Card::Own([1, 2, 3]), shadow: 0.35, ..Default::default() });
         assert_eq!(c.looks[&clock].len(), 3);
         let text = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), c);
         c.style.font = Some("Georgia".into());
         let look = c.look(clock);
-        assert_eq!((look.align, look.shadow, look.font.as_deref()), (Align::Center, 0.35, Some("Georgia")));
+        assert_eq!((look.italic, look.shadow, look.font.as_deref()), (true, 0.35, Some("Georgia")));
         assert_eq!(c.look(WidgetKind::Date), c.style);
         // Nonsense written by hand is ignored.
-        c.looks.get_mut(&clock).unwrap().insert("align".into(), 7.into());
+        c.looks.get_mut(&clock).unwrap().insert("italic".into(), 7.into());
         assert_eq!(c.look(clock), c.style);
         c.set_look(clock, &c.style.clone());
         assert!(c.looks.is_empty());

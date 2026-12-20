@@ -128,9 +128,11 @@ impl Settings {
     }
 }
 
-pub fn align(ui: &mut Ui, s: &mut Style) {
-    ui::row(ui, "Align", "", |ui| {
-        ui::choose(ui, &mut s.align, &[(Align::Left, "Left"), (Align::Center, "Center"), (Align::Right, "Right")])
+/// None: by its place on the screen.
+pub fn align(ui: &mut Ui, way: &mut Option<Align>) {
+    let all = [(None, "Automatic"), (Some(Align::Left), "Left"), (Some(Align::Center), "Center"), (Some(Align::Right), "Right")];
+    ui::row(ui, "Align", "Automatic follows the side of the screen it is on", |ui| {
+        ui::choose(ui, way, &all)
     });
 }
 

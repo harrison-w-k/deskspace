@@ -1,6 +1,6 @@
 //! Where widgets go. Shared, so the settings window shows exactly what the desktop does.
 
-use crate::{Config, Monitor, Px, WidgetKind, config::{Face, Position}};
+use crate::{Config, Monitor, Px, WidgetKind, config::{Align, Face, Position}};
 
 /// The height at which a long note is cut off.
 pub const NOTE_MOST: f32 = 264.0;
@@ -42,6 +42,17 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
 pub fn scale(config: &Config, kind: WidgetKind, m: &Monitor) -> f32 {
     let own = config.sizes.get(&kind).copied().filter(|_| kind != WidgetKind::Visualizer);
     m.scale * own.unwrap_or(1.0)
+}
+
+/// Which way its text goes: as chosen, or towards the side of the screen it is on. `middle` is where its middle is,
+/// from 0 at the left edge of the screen to 1 at the right.
+pub fn align(config: &Config, kind: WidgetKind, middle: f64) -> Align {
+    config.aligns.get(&kind).copied().unwrap_or(match middle {
+        // Placed by eye, it is never exactly in the middle.
+        0.45..=0.55 => Align::Center,
+        m if m < 0.45 => Align::Left,
+        _ => Align::Right,
+    })
 }
 
 /// Where it was put, unless another monitor has been chosen for it since.
@@ -123,6 +134,17 @@ pub fn widgets(
 mod tests {
     use super::*;
     use crate::Rect;
+
+    #[test]
+    fn text_goes_to_the_side_the_widget_is_on_unless_chosen() {
+        let mut c = Config::default();
+        let found = |c: &Config| [0.1, 0.44, 0.46, 0.5, 0.54, 0.56, 0.9].map(|m| align(c, WidgetKind::Clock, m));
+        use Align::*;
+        assert_eq!(found(&c), [Left, Left, Center, Center, Center, Right, Right]);
+        c.aligns.insert(WidgetKind::Clock, Left);
+        assert_eq!(found(&c), [Left; 7]);
+        assert_eq!(align(&c, WidgetKind::Date, 0.9), Right);
+    }
 
     #[test]
     fn a_place_holds_until_another_monitor_is_chosen() {

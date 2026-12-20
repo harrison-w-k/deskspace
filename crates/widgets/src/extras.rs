@@ -260,7 +260,7 @@ impl Painter {
             let name = if name.trim().is_empty() { &city } else { name.trim() };
             let detail = there.as_ref().map_or("Unknown time zone", |t| &t.1);
             let half = if s.config.clock_24h { 0.0 } else { 26.0 };
-            let (room, end, bold, normal) = match self.look.align {
+            let (room, end, bold, normal) = match self.align.get() {
                 Align::Left => (w - 146.0, w - 18.0 - half, Style::Bold, Style::Normal),
                 // Names end and times start at the same line in every row.
                 Align::Center => (w / 2.0 - 16.0, w / 2.0 + 76.0, Style::RightBold, Style::Right),
@@ -507,7 +507,7 @@ mod tests {
             let mut y = 20;
             for &(config, kind) in widgets {
                 data.note_height = painter.note_height(&config.note);
-                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false };
+                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false };
                 let draw = |_: HDC, (pw, ph): (i32, i32), pixels: *const [u8; 4]| {
                     for i in 0..(pw * ph) as usize {
                         let (px, left) = (unsafe { *pixels.add(i) }, column * 540 + i % pw as usize);

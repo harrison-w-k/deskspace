@@ -15,7 +15,7 @@ mod ui;
 mod workshop;
 
 use deskspace_core::{
-    Config, MAIN_CLASS, Monitor, WM_RELOAD, Wallpaper, WidgetKind,
+    Config, MAIN_CLASS, Monitor, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
     config::{self, EffectLook, Style, Tone},
     monitor, placed_monitors, startup,
 };
@@ -102,6 +102,8 @@ struct Settings {
     picked: usize,
     /// The widget or screen being dragged.
     held: Option<snap::Held>,
+    /// Widgets can be dragged on the desktop now.
+    loose: bool,
     startup: bool,
     news: News,
     newer: Receiver<News>,
@@ -200,6 +202,7 @@ impl Settings {
             part: Part::Gallery,
             picked: main_screen(&mons),
             held: None,
+            loose: false,
             mons,
             saved: config.clone(),
             changed_at: None,
@@ -235,13 +238,25 @@ impl Settings {
         if self.config == self.saved || self.shot.is_some() {
             return;
         }
+        // Widgets may have been dragged on the desktop a moment ago.
+        if self.loose && (&self.config.places, &self.config.widgets) == (&self.saved.places, &self.saved.widgets) {
+            let now = Config::load();
+            (self.config.places, self.config.widgets) = (now.places, now.widgets);
+        }
         match self.config.save() {
             Ok(()) => {
                 self.saved = self.config.clone();
                 self.error = None;
-                system::post(MAIN_CLASS, WM_RELOAD);
+                system::post(MAIN_CLASS, WM_RELOAD, 0);
             }
             Err(e) => self.error = Some(format!("Couldn't save: {e}")),
+        }
+    }
+
+    fn set_loose(&mut self, on: bool) {
+        self.loose = on;
+        if self.shot.is_none() {
+            system::post(MAIN_CLASS, WM_ARRANGE, if on { std::process::id() } else { 0 });
         }
     }
 
@@ -560,6 +575,9 @@ impl eframe::App for Settings {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.save();
+        if self.loose {
+            self.set_loose(false);
+        }
     }
 }
 
@@ -567,9 +585,19 @@ fn main_screen(mons: &[Monitor]) -> usize {
     mons.iter().position(|m| m.primary).unwrap_or(0)
 }
 
-/// How far the arrow keys move what has the focus.
-fn arrows(ui: &Ui) -> egui::Vec2 {
-    [
+/// How far the arrow keys move this, which takes them once it is clicked: 1 for each press, or 10 with Shift.
+fn arrows(ui: &Ui, r: &egui::Response) -> egui::Vec2 {
+    if r.clicked() || r.drag_started() {
+        r.request_focus();
+    }
+    if !r.has_focus() {
+        return egui::Vec2::ZERO;
+    }
+    // Or they would go on to the next button.
+    let keep = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+    ui.memory_mut(|m| m.set_focus_lock_filter(r.id, keep));
+    let far = if ui.input(|i| i.modifiers.shift) { 10.0 } else { 1.0 };
+    far * [
         (Key::ArrowLeft, vec2(-1.0, 0.0)),
         (Key::ArrowRight, vec2(1.0, 0.0)),
         (Key::ArrowUp, vec2(0.0, -1.0)),

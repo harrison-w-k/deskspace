@@ -167,6 +167,8 @@ pub struct Painter {
     inks: [u32; 2],
     /// The one for the widget being drawn.
     ink: Cell<u32>,
+    /// The same.
+    align: Cell<Align>,
     tone: u32,
     look: Look,
     round_ends: ID2D1StrokeStyle,
@@ -256,6 +258,10 @@ pub struct Scene<'a> {
     pub goodnight: bool,
     /// The clock shows them, and is painted every second.
     pub seconds: bool,
+    /// Which way the widget's text goes.
+    pub align: Align,
+    /// It can be dragged now, and shows how large it is.
+    pub loose: bool,
 }
 
 impl Painter {
@@ -319,7 +325,7 @@ impl Painter {
             _ => ink,
         };
         let (inks, ink) = ([ink, on_card], Cell::new(ink));
-        Self { target, write, fonts, inks, ink, tone, look, round_ends, canvas: RefCell::new(None) }
+        Self { target, write, fonts, inks, ink, tone, look, round_ends, align: Cell::default(), canvas: RefCell::new(None) }
     }
 
     /// Paints a widget into its window.
@@ -365,6 +371,7 @@ impl Painter {
         scene: &Scene,
         show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
     ) -> Result<()> {
+        self.align.set(scene.align);
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         // Blocky widgets are drawn small, then every pixel becomes a square.
         let block = if self.look.blocky { (scale.round() as i32).max(1) } else { 1 };
@@ -420,6 +427,18 @@ impl Painter {
             };
             let size = (w_small as usize, h_small as usize);
             self.underlay(drawn.pixels(), size, scale, (card, border), shade, strength);
+        }
+        if scene.loose {
+            let (w, h, line) = (drawn.w, drawn.h, (2.0 * scale).round().max(1.0) as i32);
+            for (i, p) in drawn.pixels().iter_mut().enumerate() {
+                let (x, y) = (i as i32 % w, i as i32 / w);
+                if x.min(y).min(w - 1 - x).min(h - 1 - y) < line {
+                    *p = [230; 4];
+                } else {
+                    // Where nothing is drawn, the mouse would go through.
+                    p[3] += ((255 - p[3] as u16) * 80 / 255) as u8;
+                }
+            }
         }
         if block == 1 {
             show(drawn.dc, (pw, ph), drawn.bits);
@@ -633,7 +652,7 @@ impl Painter {
                         let room = w - 44.0;
                         let long = self.width(&e.title, 14.0, Style::Bold)?.max(self.width(&detail, 12.0, Style::Normal)?);
                         // The stripe stays beside the text.
-                        let (x, stripe) = match self.look.align {
+                        let (x, stripe) = match self.align.get() {
                             Align::Left => (28.0, 16.0),
                             Align::Center => (28.0, w / 2.0 - 6.0 - long.min(room) / 2.0),
                             Align::Right => (16.0, w - 19.0),
@@ -690,7 +709,7 @@ impl Painter {
         self.text(&m.title, (92.0, 8.0 + lower, w - 108.0, 21.0), 14.5, WHITE, 0.96, self.way(true))?;
         self.text(&m.artist, (92.0, 28.0, w - 108.0, 18.0), 12.5, WHITE, 0.78, self.way(false))?;
         let play = if m.playing { "\u{F8AE}" } else { "\u{F5B0}" };
-        let x = buttons(self.look.align);
+        let x = buttons(self.align.get());
         self.clickable((x, 48.0, 3.0 * BUTTON, 34.0))?;
         let glyphs = [("\u{F8AC}", 13.0, 0.78), (play, 18.0, 0.96), ("\u{F8AD}", 13.0, 0.78)];
         for (i, (glyph, size, alpha)) in glyphs.into_iter().enumerate() {
@@ -735,7 +754,7 @@ impl Painter {
                 let wide = each[0].max(each[1]);
                 let beside = self.width(&half, 14.0, Style::Normal)?.max(self.width(&second, 19.0, Style::Normal)?);
                 // In the middle are the large numbers alone; what is beside them is too small to count.
-                let (x, part) = match self.look.align {
+                let (x, part) = match self.align.get() {
                     Align::Left => (18.0, 0.0),
                     Align::Center => ((w - wide) / 2.0, 0.5),
                     Align::Right => (w - 18.0 - wide - if beside > 0.0 { 9.0 + beside } else { 0.0 }, 1.0),
@@ -919,7 +938,7 @@ impl Painter {
 
     /// Where something `wide` starts, `margin` from the side it is aligned to.
     fn start(&self, wide: f32, margin: f32, w: f32) -> f32 {
-        match self.look.align {
+        match self.align.get() {
             Align::Left => margin,
             Align::Center => ((w - wide) / 2.0).max(0.0),
             Align::Right => w - margin - wide,
@@ -928,7 +947,7 @@ impl Painter {
 
     /// For a line of text by itself.
     fn way(&self, bold: bool) -> Style {
-        match (self.look.align, bold) {
+        match (self.align.get(), bold) {
             (Align::Left, false) => Style::Normal,
             (Align::Left, true) => Style::Bold,
             (Align::Center, false) => Style::Center,
@@ -944,7 +963,7 @@ impl Painter {
         let first = self.width(name.0, name.1, Style::Bold)?.min(room * 0.6);
         let long = self.width(value.0, value.1, Style::Normal)?.min(room - gap - first);
         let x = self.start(first + gap + long, 18.0, w);
-        let end = if self.look.align == Align::Left { w - 18.0 } else { x + first + gap + long };
+        let end = if self.align.get() == Align::Left { w - 18.0 } else { x + first + gap + long };
         // A little wider than measured, or rounding could cut off the last letter.
         self.text(name.0, (x, y, first + 1.0, high), name.1, WHITE, name.2, Style::Bold)?;
         self.text(value.0, (end - long - 1.0, y, long + 1.0, high), value.1, WHITE, value.2, Style::Right)
@@ -959,13 +978,13 @@ impl Painter {
             wide = wide.max(self.width(text, size, style)?);
         }
         let left = (room - wide - 6.0).max(0.0);
-        let by = match self.look.align {
+        let by = match self.align.get() {
             Align::Left => 0.0,
             Align::Center => left / 2.0,
             Align::Right => left,
         };
         for &(text, y, size, alpha, style) in lines {
-            let (at, style) = match (self.look.align, style) {
+            let (at, style) = match (self.align.get(), style) {
                 (Align::Center, _) => ((x + by + 6.0, y, room - by - 6.0, 20.0), style),
                 (_, Style::Bold) => ((x, y, room, 20.0), Style::RightBold),
                 _ => ((x, y, room, 20.0), Style::Right),
@@ -1400,7 +1419,7 @@ mod tests {
         let (data, none) = (sample(now), Data::default());
         let painter = Painter::new(&config.style, accent).unwrap();
         fn scene<'a>(config: &'a Config, data: &'a Data, now: DateTime<Local>) -> Scene<'a> {
-            Scene { config, data, now, goodnight: false, seconds: false }
+            Scene { config, data, now, goodnight: false, seconds: false, align: Align::Left, loose: false }
         }
         let bright = |_: f32, y: f32| [236 - (y * 40.0) as u8, 222, 190 + (y * 50.0) as u8];
         let dark = |x: f32, y: f32| [12 + (x * 20.0) as u8, 18 + (y * 20.0) as u8, 30 + (y * 24.0) as u8];
@@ -1502,7 +1521,7 @@ mod tests {
             let started = std::time::Instant::now();
             for i in 0..200 {
                 let now = Local::now() + chrono::Duration::milliseconds(33 * i);
-                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false };
+                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false };
                 painter.draw(kind, &m, &scene, |_, _, _| {}).unwrap();
             }
             started.elapsed() / 200

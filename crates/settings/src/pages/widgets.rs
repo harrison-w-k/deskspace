@@ -6,7 +6,7 @@ use deskspace_core::{
 };
 use eframe::egui::{
     self, Align, Align2, Color32, DragValue, FontId, Frame, Layout, Margin, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
-    Ui, UiBuilder, Vec2, WidgetInfo, vec2,
+    Ui, UiBuilder, WidgetInfo, vec2,
 };
 
 const MONTHS: [&str; 12] = [
@@ -55,14 +55,24 @@ impl Settings {
     }
 
     pub fn widgets(&mut self, ui: &mut Ui) {
-        ui::header(ui, "Widgets", "Drag them to where they belong. On the desktop they stay put.");
+        ui::header(ui, "Widgets", "Drag them to where they belong, or click one and nudge it with the arrow keys (Shift for larger steps).");
         if self.mons.len() > 1 {
             self.pick_screen(ui);
             ui.add_space(4.0);
         }
         self.arrange(ui);
         ui.add_space(14.0);
-        ui::card(ui, "", "", |ui| self.snapping(ui));
+        ui::card(ui, "", "", |ui| {
+            let help = if self.loose { "Drag them there now. Press Done to lock them again" } else { "Lets you drag them there until you press Done" };
+            ui::row(ui, "Move them on the desktop", help, |ui| {
+                if self.loose && ui::main_button(ui, "Done").clicked() {
+                    self.set_loose(false);
+                } else if !self.loose && ui::button(ui, "\u{E7C2}", "Unlock").clicked() {
+                    self.set_loose(true);
+                }
+            });
+            self.snapping(ui);
+        });
         ui::card(ui, "Shown on the desktop", "", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             for kind in WidgetKind::ALL {
@@ -102,7 +112,8 @@ impl Settings {
             let r = ui.interact(rect, ui.scope_id().with(("widget", kind.label())), Sense::click_and_drag());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, kind.label()));
             let (w, h) = place::full_size(&self.config, kind, &m);
-            let sample = self.sample(&self.config.look(kind), rect.width() / w, vec![(kind, [0.0, 0.0, w, h])]);
+            let mut sample = self.sample(&self.config.look(kind), rect.width() / w, vec![(kind, [0.0, 0.0, w, h])]);
+            sample.config.aligns.insert(kind, place::align(&self.config, kind, (px.x + px.w / 2.0) / all.w));
             self.paint_sample(ui, &format!("widget {}", kind.label()), rect, sample);
             let held = r.dragged() || r.hovered() || r.has_focus();
             let edge = if held || self.open == Some(kind) { Stroke::new(1.5, ui::accent(ui)) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
@@ -121,24 +132,18 @@ impl Settings {
                 at.y = at.y.clamp(0.0, (all.h - at.h).max(0.0));
                 at
             };
+            let keys = arrows(ui, &r); // in pixels of that screen
             let at = if r.dragged() && let Some(held) = &mut self.held {
                 let by = r.drag_delta() / k;
                 let mut at = inside(held.drag(by.x as f64, by.y as f64));
                 if self.config.snap {
-                    let [edge, gap] = [place::EDGE, place::GAP].map(|d| (d * m.scale) as f64);
-                    let mut lines: snap::Lines = [all.w, all.h].map(|end| vec![(0.0, edge), (1.0, end - edge)]);
-                    snap::along(&mut lines, &all);
-                    for (_, o) in here.iter().filter(|o| o.0 != kind) {
-                        snap::along(&mut lines, o);
-                        snap::beside(&mut lines, o, gap);
-                    }
+                    let others = here.iter().filter(|o| o.0 != kind).map(|o| o.1);
+                    let lines = snap::on_screen(&all, others, m.scale);
                     (at, on) = held.snap(at, &lines, (snap::NEAR / k) as f64);
                 }
                 inside(at)
             } else {
-                // One point of this picture at a time.
-                let by = if r.has_focus() { arrows(ui) / k } else { Vec2::ZERO };
-                inside(Mm { x: px.x + by.x as f64, y: px.y + by.y as f64, ..px })
+                inside(Mm { x: px.x + keys.x as f64, y: px.y + keys.y as f64, ..px })
             };
             if at == px {
                 continue;
@@ -271,7 +276,12 @@ impl Settings {
         let mut s = before.clone();
         let (sound, button) = (kind == WidgetKind::Visualizer, kind == WidgetKind::Goodnight);
         if !(sound || button || kind == WidgetKind::Clock && self.config.face == Face::Analog) {
-            dress::align(ui, &mut s);
+            let mut way = self.config.aligns.get(&kind).copied();
+            dress::align(ui, &mut way);
+            match way {
+                Some(way) => self.config.aligns.insert(kind, way),
+                None => self.config.aligns.remove(&kind),
+            };
         }
         let open = self.dressing == Some(kind);
         ui.horizontal(|ui| {
@@ -524,6 +534,20 @@ mod tests {
         assert!((p.y - (24.0 / 1000.0 + 100.0 / 300.0)).abs() < 0.01, "{p:?}");
         let at = place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m));
         assert_eq!(at[0].2.x, (p.x * 2000.0).round() as i32);
+        // It has the focus now, so the arrow keys move it: a pixel each, or ten with Shift.
+        let key = |key, modifiers| {
+            vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]
+        };
+        let x = |s: &Settings| place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m))[0].2.x;
+        frame(&mut s, vec![]);
+        for i in 1..=3 {
+            frame(&mut s, key(egui::Key::ArrowRight, Default::default()));
+            assert_eq!(x(&s), at[0].2.x + i);
+        }
+        for _ in 0..3 {
+            frame(&mut s, key(egui::Key::ArrowLeft, Default::default()));
+        }
+        assert_eq!(x(&s), at[0].2.x);
         // With snapping, 4 points short of the margin is close enough. Down, it stays as high as it was.
         s.config.snap = true;
         let left = to - vec2((at[0].2.x - 24) as f32 * wide - 4.0, 0.0);

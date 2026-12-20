@@ -65,10 +65,10 @@ pub fn app_running(class: &str) -> bool {
     find(Some(class), None).is_some()
 }
 
-pub fn post(class: &str, msg: u32) {
+pub fn post(class: &str, msg: u32, value: u32) {
     if let Some(hwnd) = find(Some(class), None) {
         unsafe {
-            let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
+            let _ = PostMessageW(Some(hwnd), msg, WPARAM(value as usize), LPARAM(0));
         }
     }
 }

@@ -6,6 +6,7 @@ pub mod monitor;
 pub mod package;
 pub mod place;
 pub mod secret;
+pub mod snap;
 pub mod startup;
 
 pub use config::{Config, State, Wallpaper, WidgetKind};
@@ -16,6 +17,9 @@ pub use monitor::Monitor;
 pub const MAIN_CLASS: &str = "DeskSpaceMain";
 /// Posted to that window after config.json changes.
 pub const WM_RELOAD: u32 = 0x8000 + 1;
+/// Posted to it to let widgets be dragged on the desktop: wparam is the process that asks, for as long as it runs,
+/// or 0 to end that.
+pub const WM_ARRANGE: u32 = 0x8000 + 7;
 
 /// The monitors now connected, each placed in millimetres: the saved layout, else Little Big Mouse's, else a guess.
 pub fn placed_monitors(config: &Config) -> Vec<Monitor> {

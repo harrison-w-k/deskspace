@@ -18,6 +18,7 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   front of the middle of all screens.
 - **Snap into place** (Screens and Widgets): what you drag lines up with the edges and middles around it, with a guide
   line. Widgets also keep the usual spacing. Turn it off on either page; the arrow keys never snap.
+  They move what you clicked last by one pixel, or a screen by one millimeter, and ten with Shift.
 - **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
   *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
   text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.
@@ -33,7 +34,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   camera is on only while the wallpaper can be seen.
 - **Colors**: brightness, contrast, saturation, warmth, tint, red, green and blue of each monitor's part of the
   wallpaper. Nothing else on the screen changes, and neither does Windows' own wallpaper.
-- **Widgets** stay where they are on the desktop. Arrange them on the picture of each screen in the settings.
+- **Widgets** stay where they are on the desktop. Arrange them on the picture of each screen in the settings, or press
+  Unlock there to drag them on the desktop itself, until you press Done or close the settings.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
 - **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
   it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
@@ -48,8 +50,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **System vitals** shows processor, graphics, memory, disk, network and battery, whichever you choose, with
   temperatures where the PC reports them. It needs no admin rights, and leaves a sleeping graphics chip asleep.
 - **Styles**: ready-made ones, from blocky pixels to handwriting, or your own: any installed font (the list shows
-  each in its own letters) and another for the clock, weight, color, italics, spacing, alignment, shadow or glow,
-  card and border. Under Widgets, each widget can differ from the rest in any of these. The visualizer and the bars take your Windows accent color, the
+  each in its own letters) and another for the clock, weight, color, italics, spacing, shadow or glow,
+  card and border. Under Widgets, each widget can differ from the rest in any of these, and its
+  text goes to the side of the screen it is on, or the way you choose. The visualizer and the bars take your Windows accent color, the
   wallpaper's own color or one you pick, lightened if it is too dark to see.
 - **Goodnight by itself**: set its hours under General. A change by hand holds until the next of those times.
 

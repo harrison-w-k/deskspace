@@ -11,22 +11,18 @@ impl Settings {
     }
 
     /// A theme as it would be put on now: without what is to stay as it is.
-    fn dressed(&self, theme: &Theme, ready: bool) -> Theme {
+    fn dressed(&self, theme: &Theme) -> Theme {
         let (c, mut t) = (&self.config, theme.clone());
-        if ready {
-            t.style.align = c.style.align;
+        if !c.keep_fonts {
+            return t;
         }
-        if c.keep_fonts {
-            (t.style.font, t.style.digits) = (c.style.font.clone(), c.style.digits.clone());
-        }
+        (t.style.font, t.style.digits) = (c.style.font.clone(), c.style.digits.clone());
         // The same for widgets with a look of their own.
-        for (name, stays) in [("align", ready), ("font", c.keep_fonts), ("digits", c.keep_fonts)] {
-            if stays {
-                t.looks.values_mut().for_each(|own| drop(own.remove(name)));
-                for (kind, own) in &c.looks {
-                    if let Some(value) = own.get(name) {
-                        t.looks.entry(*kind).or_default().insert(name.into(), value.clone());
-                    }
+        for name in ["font", "digits"] {
+            t.looks.values_mut().for_each(|own| drop(own.remove(name)));
+            for (kind, own) in &c.looks {
+                if let Some(value) = own.get(name) {
+                    t.looks.entry(*kind).or_default().insert(name.into(), value.clone());
                 }
             }
         }
@@ -89,7 +85,7 @@ impl Settings {
             }
             ui::grid(ui, saved, 200.0, |ui, wide, (name, theme)| {
                 ui.vertical(|ui| {
-                    let theme = self.dressed(&theme, false);
+                    let theme = self.dressed(&theme);
                     let rect = self.theme_tile(ui, wide, &name, &theme);
                     // On the name's line, at the right.
                     let at = Rect::from_min_size(rect.right_bottom() - vec2(26.0, 25.0), vec2(26.0, 24.0));
@@ -104,10 +100,10 @@ impl Settings {
                 });
             });
         });
-        let ready = looks::themes().into_iter().map(|(name, t)| (name, self.dressed(&t, true))).collect::<Vec<_>>();
+        let ready = looks::themes().into_iter().map(|(name, t)| (name, self.dressed(&t))).collect::<Vec<_>>();
         let fonts = self.fonts();
         let ready: Vec<_> = ready.into_iter().filter(|(_, t)| t.style.font.as_ref().is_none_or(|f| fonts.contains(f))).collect();
-        ui::card(ui, "Ready-made", "They change nothing about which widgets you have or where they are.", |ui| {
+        ui::card(ui, "Ready-made", "They change nothing about which widgets you have, where they are or how they are aligned.", |ui| {
             ui::grid(ui, ready, 200.0, |ui, wide, (name, theme)| {
                 self.theme_tile(ui, wide, name, &theme);
             });
@@ -156,7 +152,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deskspace_core::config::{Align, Style};
+    use deskspace_core::config::Style;
 
     #[test]
     fn a_saved_look_comes_back_whole() {
@@ -173,19 +169,19 @@ mod tests {
     }
 
     #[test]
-    fn a_theme_leaves_alignment_and_kept_fonts_alone() {
+    fn a_theme_leaves_kept_fonts_alone() {
         let mut s = Settings::new(&eframe::egui::Context::default(), Config::default(), [86, 204, 164]);
-        let own = Style { align: Align::Center, digits: Some("Impact".into()), border: 2.0, ..Default::default() };
+        let own = Style { digits: Some("Impact".into()), border: 2.0, ..Default::default() };
         s.config.set_look(WidgetKind::Clock, &own);
         (s.config.style.font, s.config.keep_fonts) = (Some("Georgia".into()), true);
         let (_, arcade) = looks::themes().swap_remove(1);
-        let worn = s.dressed(&arcade, true);
+        let worn = s.dressed(&arcade);
         s.wear(&worn);
         let clock = s.config.look(WidgetKind::Clock);
-        assert_eq!((clock.align, clock.digits.as_deref(), clock.border), (Align::Center, Some("Impact"), 0.0));
+        assert_eq!((clock.digits.as_deref(), clock.border), (Some("Impact"), 0.0));
         assert_eq!((clock.font.as_deref(), clock.capitals), (Some("Georgia"), arcade.style.capitals));
-        assert!(s.wears(&s.dressed(&arcade, true)) && !s.wears(&arcade));
+        assert!(s.wears(&s.dressed(&arcade)) && !s.wears(&arcade));
         s.config.keep_fonts = false;
-        assert_eq!(s.dressed(&arcade, true).style.font, arcade.style.font);
+        assert_eq!(s.dressed(&arcade).style.font, arcade.style.font);
     }
 }

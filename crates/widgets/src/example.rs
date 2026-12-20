@@ -73,7 +73,7 @@ fn furnished(config: &Config, now: DateTime<Local>) -> Config {
     c
 }
 
-/// Draws widgets in `config.style`, each in its box (left, top, width, height, `scale` pixels for each unit), as
+/// Draws widgets in `config.style`, aligned as in `config.aligns` or else to the left, each in its box (left, top, width, height, `scale` pixels for each unit), as
 /// blue, green, red and alpha, with the colours already multiplied by alpha.
 pub fn preview(config: &Config, tone: u32, parts: &[(WidgetKind, [f32; 4])], scale: f32, (w, h): (usize, usize)) -> Result<Vec<Pixel>> {
     let now = Local::now();
@@ -84,10 +84,11 @@ pub fn preview(config: &Config, tone: u32, parts: &[(WidgetKind, [f32; 4])], sca
         all.for_each(|t| *t = (*t - 32) * 5 / 9);
     }
     let painter = Painter::new(&config.style, tone)?;
-    let scene = Scene { config: &config, data: &data, now, goodnight: false, seconds: config.clock_seconds };
     let mut all = vec![[0; 4]; w * h];
     for &(kind, [x, y, wide, high]) in parts {
         let (left, top) = ((x * scale).round() as usize, (y * scale).round() as usize);
+        let align = config.aligns.get(&kind).copied().unwrap_or_default();
+        let scene = Scene { config: &config, data: &data, now, goodnight: false, seconds: config.clock_seconds, align, loose: false };
         painter.draw_at(kind, (wide, high), scale, &scene, |_, (pw, ph), pixels| {
             for py in 0..(ph as usize).min(h.saturating_sub(top)) {
                 for px in 0..(pw as usize).min(w.saturating_sub(left)) {
@@ -110,8 +111,8 @@ mod tests {
         let mut config = Config { vitals: deskspace_core::config::Vital::ALL.into(), forecast: true, ..Default::default() };
         config.style = Look { italic: true, spacing: 0.1, border: 3.0, card: Card::Own([250, 240, 200]), ..Default::default() };
         for align in [Align::Left, Align::Center, Align::Right] {
-            config.style.align = align;
             for kind in WidgetKind::ALL {
+                config.aligns.insert(kind, align);
                 let all = preview(&config, 0x4CC2FF, &[(kind, [0.0, 0.0, 300.0, 240.0])], 1.0, (300, 240)).unwrap();
                 assert!(all.iter().filter(|p| p[3] > 60).count() > 60, "{kind:?} {align:?}");
             }
@@ -123,7 +124,7 @@ mod tests {
         let mut config = Config { clock_24h: true, ..Default::default() };
         config.style.shadow = 0.0;
         let mut air = |align| {
-            config.style.align = align;
+            config.aligns.insert(WidgetKind::Clock, align);
             let all = preview(&config, 0, &[(WidgetKind::Clock, [0.0, 0.0, 300.0, 92.0])], 1.0, (300, 92)).unwrap();
             let used = |x: &usize| (0..92).any(|y| all[y * 300 + x][3] > 60);
             ((0..300).position(|x| used(&x)).unwrap() as i32, (0..300).rev().position(|x| used(&x)).unwrap() as i32)

@@ -9,10 +9,10 @@ use crate::{
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
-    Config, MAIN_CLASS, Monitor, State, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Face, Follow, Phone, Style, Tone},
+    Config, MAIN_CLASS, Monitor, State, Rect as Area, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
+    config::{Align, Face, Follow, Phone, Position, Style, Tone},
     layout::{Px, Zone},
-    place, placed_monitors, secret,
+    place, placed_monitors, secret, snap,
 };
 use deskspace_widgets::{
     self as widgets, COVER, Data, Painters, Scene,
@@ -91,6 +91,17 @@ struct Widget {
     kind: WidgetKind,
     hwnd: HWND,
     monitor: usize,
+    align: Align,
+}
+
+/// A widget being dragged on the desktop.
+struct Drag {
+    hwnd: HWND,
+    /// Where on it the pointer is, from 0 to 1.
+    grip: [f64; 2],
+    held: snap::Held,
+    from: Px,
+    at: Px,
 }
 
 struct App {
@@ -114,6 +125,9 @@ struct App {
     display_off: bool,
     battery: bool,
     widgets: Vec<Widget>,
+    /// The process for which widgets can be dragged on the desktop, or 0.
+    arranging: u32,
+    drag: Option<Drag>,
     painters: Option<Painters>,
     /// The highlight colours they were made with.
     tones: Vec<u32>,
@@ -218,6 +232,8 @@ pub fn run() -> Result<()> {
             display_off: false,
             battery: on_battery(),
             widgets: vec![],
+            arranging: 0,
+            drag: None,
             painters: None,
             tones: vec![],
             day: Local::now().date_naive(),
@@ -693,6 +709,7 @@ impl App {
     fn build_widgets(&mut self) {
         (self.listener, self.vitals) = (None, None); // their monitors may have changed
         self.look_at_wallpaper();
+        self.drag = None;
         for w in self.widgets.drain(..) {
             unsafe {
                 let _ = DestroyWindow(w.hwnd);
@@ -702,7 +719,7 @@ impl App {
         self.painters = if self.config.widgets.is_empty() { None } else { Painters::new(&self.config, |l| self.tone(l)).ok() };
         self.tones = self.looks().iter().map(|l| self.tone(l)).collect();
         self.data.note_height = self.painters.as_ref().map_or(0.0, |p| p.of(WidgetKind::Note).note_height(&self.config.note));
-        for (kind, monitor, _) in self.places() {
+        for (kind, monitor, at) in self.places() {
             let made = unsafe {
                 CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -721,7 +738,7 @@ impl App {
                 )
             };
             if let Ok(hwnd) = made {
-                self.widgets.push(Widget { kind, hwnd, monitor });
+                self.widgets.push(Widget { kind, hwnd, monitor, align: self.align(kind, monitor, at) });
             }
         }
         self.due.clear();
@@ -754,9 +771,19 @@ impl App {
         place::widgets(&self.config, &self.mons, |kind, m| widgets::size(&self.config, kind, &self.data, m))
     }
 
-    fn place_widgets(&self) {
-        for (kind, _, at) in self.places() {
-            if let Some(w) = self.widgets.iter().find(|w| w.kind == kind) {
+    /// Which way a widget's text goes at its place.
+    fn align(&self, kind: WidgetKind, monitor: usize, at: Px) -> Align {
+        let px = self.mons[monitor].px;
+        place::align(&self.config, kind, ((at.x - px.x) as f64 + at.w as f64 / 2.0) / px.w as f64)
+    }
+
+    fn place_widgets(&mut self) {
+        for (kind, monitor, at) in self.places() {
+            let align = self.align(kind, monitor, at);
+            let held = self.drag.as_ref().map(|d| d.hwnd);
+            if let Some(w) = self.widgets.iter_mut().find(|w| w.kind == kind && Some(w.hwnd) != held) {
+                w.monitor = monitor;
+                w.align = align;
                 unsafe {
                     let _ = SetWindowPos(w.hwnd, None, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
@@ -774,10 +801,18 @@ impl App {
 
     fn paint(&self, only: impl Fn(WidgetKind) -> bool) {
         let Some(painters) = &self.painters else { return };
-        let scene =
-            Scene { config: &self.config, data: &self.data, now: Local::now(), goodnight: self.goodnight, seconds: self.ticking };
+        let now = Local::now();
         for w in &self.widgets {
             if only(w.kind) && (!self.goodnight || w.kind == WidgetKind::Goodnight) {
+                let scene = Scene {
+                    config: &self.config,
+                    data: &self.data,
+                    now,
+                    goodnight: self.goodnight,
+                    seconds: self.ticking,
+                    align: w.align,
+                    loose: self.arranging != 0,
+                };
                 let _ = painters.of(w.kind).paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
             }
         }
@@ -888,6 +923,7 @@ impl App {
         self.paint(|k| k == kind || kind == WidgetKind::Calendar && k == WidgetKind::Month);
         if self.places() != places {
             self.place_widgets(); // some heights follow what is shown
+            self.paint_all();
         }
     }
 
@@ -898,6 +934,9 @@ impl App {
     }
 
     fn every_minute(&mut self) {
+        if self.arranging != 0 && !runs(self.arranging) {
+            self.arrange(0); // the settings window ended without saying so
+        }
         if let Some(on) = self.night_turn() {
             return self.set_goodnight(on); // paints and refreshes everything
         }
@@ -924,6 +963,83 @@ impl App {
         self.refresh();
     }
 
+    fn arrange(&mut self, process: u32) {
+        self.arranging = process;
+        self.drag = None;
+        self.place_widgets();
+        self.paint_all();
+    }
+
+    /// Whether a drag of this widget begins.
+    fn grab(&mut self, hwnd: HWND) -> bool {
+        let (mut r, mut p) = (RECT::default(), POINT::default());
+        if self.arranging == 0 || unsafe { GetWindowRect(hwnd, &mut r).and(GetCursorPos(&mut p)) }.is_err() {
+            return false;
+        }
+        let from = Px { x: r.left, y: r.top, w: (r.right - r.left).max(1), h: (r.bottom - r.top).max(1) };
+        let grip = [(p.x - from.x) as f64 / from.w as f64, (p.y - from.y) as f64 / from.h as f64];
+        self.drag = Some(Drag { hwnd, grip, held: snap::Held::new(area(from)), from, at: from });
+        true
+    }
+
+    /// Moves what is being dragged to the pointer, on the screen that is on.
+    fn drag_to(&mut self, (x, y): (i32, i32)) {
+        let Some(d) = &self.drag else { return };
+        let Some(i) = self.widgets.iter().position(|w| w.hwnd == d.hwnd) else { return };
+        let kind = self.widgets[i].kind;
+        let on = self.mons.iter().position(|m| m.px.contains((x, y))).unwrap_or(self.widgets[i].monitor);
+        let m = &self.mons[on];
+        let (w, h) = widgets::size(&self.config, kind, &self.data, m);
+        let (all, k) = (area(m.px), place::scale(&self.config, kind, m));
+        let (w, h) = ((w * k).round() as f64, (h * k).round() as f64);
+        let inside = |at: Area| Area {
+            x: at.x.clamp(all.x, (all.right() - w).max(all.x)),
+            y: at.y.clamp(all.y, (all.bottom() - h).max(all.y)),
+            ..at
+        };
+        let mut at = inside(Area { x: x as f64 - d.grip[0] * w, y: y as f64 - d.grip[1] * h, w, h });
+        if self.config.snap {
+            let others = self.places().into_iter().filter(|o| o.0 != kind && o.1 == on).map(|o| area(o.2));
+            at = inside(d.held.snap(at, &snap::on_screen(&all, others, m.scale), (8.0 * m.scale) as f64).0);
+        }
+        let at = Px { x: at.x.round() as i32, y: at.y.round() as i32, w: w as i32, h: h as i32 };
+        let align = self.align(kind, on, at);
+        let (hwnd, widget) = (d.hwnd, &mut self.widgets[i]);
+        let changed = (widget.monitor, widget.align) != (on, align);
+        (widget.monitor, widget.align) = (on, align);
+        if let Some(d) = &mut self.drag {
+            d.at = at;
+        }
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if changed {
+            self.paint(|k| k == kind);
+        }
+    }
+
+    /// Keeps a dragged widget where it is now. This is the only time the app writes the settings; the window that let
+    /// widgets loose takes them in.
+    fn drop_widget(&mut self) {
+        let Some(d) = self.drag.take() else { return };
+        let Some(w) = self.widgets.iter().find(|w| w.hwnd == d.hwnd) else { return };
+        if (d.at.x, d.at.y) == (d.from.x, d.from.y) {
+            return;
+        }
+        let (kind, m) = (w.kind, &self.mons[w.monitor]);
+        let [x, y] = [(d.at.x - m.px.x) as f64 / m.px.w as f64, (d.at.y - m.px.y) as f64 / m.px.h as f64];
+        // Not from `self.config`, which has the wallpaper whose turn it is.
+        let mut config = Config::load();
+        config.widgets.insert(kind, Some(m.key.clone()));
+        config.places.insert(kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y });
+        if config.save().is_ok() {
+            self.post().send(WM_RELOAD);
+        } else {
+            self.place_widgets(); // back to where it will be after a restart
+            self.paint_all();
+        }
+    }
+
     fn clicked(&mut self, hwnd: HWND, at: LPARAM) {
         let Some(w) = self.widgets.iter().find(|w| w.hwnd == hwnd) else { return };
         let scale = place::scale(&self.config, w.kind, &self.mons[w.monitor]);
@@ -931,7 +1047,7 @@ impl App {
         match w.kind {
             WidgetKind::Goodnight => self.set_goodnight(!self.goodnight),
             WidgetKind::Media => {
-                if let Some(command) = widgets::media_button(self.config.look(w.kind).align, x, y) {
+                if let Some(command) = widgets::media_button(w.align, x, y) {
                     background(move || media::send(command));
                 }
             }
@@ -991,6 +1107,19 @@ impl App {
         unsafe {
             let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray());
         }
+    }
+}
+
+fn area(p: Px) -> Area {
+    Area { x: p.x as f64, y: p.y as f64, w: p.w as f64, h: p.h as f64 }
+}
+
+fn runs(process: u32) -> bool {
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, process) else { return false };
+        let there = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(p);
+        there
     }
 }
 
@@ -1140,6 +1269,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     a.paint(|k| k == WidgetKind::Visualizer);
                 }
             })),
+            WM_ARRANGE => drop(with_app(|a| a.arrange(w.0 as u32))),
             WM_CLICKED => drop(with_app(|a| a.clicked(HWND(w.0 as _), l))),
             WM_SYSTEM => {
                 with_app(|a| {
@@ -1188,6 +1318,31 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            WM_LBUTTONDOWN if with_app(|a| a.grab(hwnd)).unwrap_or(false) => {
+                SetCapture(hwnd);
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let mut p = POINT::default();
+                if GetCursorPos(&mut p).is_ok() {
+                    with_app(|a| a.drag_to((p.x, p.y)));
+                }
+            }
+            WM_LBUTTONUP => {
+                with_app(App::drop_widget);
+                let _ = ReleaseCapture();
+            }
+            // Taken away in the middle of a drag: back to where it was.
+            WM_CAPTURECHANGED => drop(with_app(|a| {
+                if a.drag.take().is_some() {
+                    a.place_widgets();
+                    a.paint_all();
+                }
+            })),
+            WM_SETCURSOR if with_app(|a| a.arranging != 0).unwrap_or(false) => {
+                SetCursor(LoadCursorW(None, IDC_SIZEALL).ok());
+                return LRESULT(1);
+            }
             WM_LBUTTONDOWN => {
                 let main = FindWindowW(&HSTRING::from(MAIN_CLASS), None).ok();
                 let _ = PostMessageW(main, WM_CLICKED, WPARAM(hwnd.0 as usize), l);

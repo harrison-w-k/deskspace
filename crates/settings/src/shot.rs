@@ -3,7 +3,7 @@
 //! tells the app nothing. `DESKSPACE_SHOT_SIZE=760x560` and `DESKSPACE_SHOT_SCALE=2` change the window.
 
 use crate::{Part, Settings, Tab, looks, pictures};
-use deskspace_core::{Wallpaper, WidgetKind, config::{Align, Edge, Style, WorldClock}};
+use deskspace_core::{Wallpaper, WidgetKind, config::{Edge, Style, WorldClock}};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, pos2};
 use std::{
     path::PathBuf,
@@ -46,11 +46,11 @@ const PAGES: [Page; 19] = [
     // `Shot::step` opens the list.
     (FONTS, |_| ()),
     ("widgets", |s| s.tab = Tab::Widgets),
+    ("widgets-loose", |s| s.loose = true),
     ("widgets-clock", |s| s.open = Some(WidgetKind::Clock)),
     ("widgets-clock-look", |s| {
         s.dressing = Some(WidgetKind::Clock);
         let look = Style {
-            align: Align::Center,
             digits: Some("Georgia".into()),
             border: 2.0,
             border_ink: Edge::Accent,
@@ -75,7 +75,6 @@ const PAGES: [Page; 19] = [
         s.config.phone = Some("0123456789abcdef".into());
     }),
     ("style", |s| s.tab = Tab::Style),
-    ("style-centered", |s| s.config.style.align = Align::Center),
     ("sound", |s| s.tab = Tab::Sound),
     ("colors", |s| s.tab = Tab::Colors),
     ("screens", |s| s.tab = Tab::Screens),

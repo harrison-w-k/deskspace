@@ -128,6 +128,7 @@ impl Settings {
             if r.drag_started() {
                 self.held = Some(snap::Held::new(self.mons[i].mm));
             }
+            let keys = arrows(ui, &r); // in millimetres
             if r.dragged() && let Some(held) = &mut self.held {
                 let by = r.drag_delta() / scale;
                 let mut at = held.drag(by.x as f64, by.y as f64);
@@ -141,11 +142,10 @@ impl Settings {
                 }
                 moved |= self.mons[i].mm != at;
                 self.mons[i].mm = at;
-            } else if r.has_focus() {
-                let by = arrows(ui); // 1 mm at a time
-                self.mons[i].mm.x += by.x as f64;
-                self.mons[i].mm.y += by.y as f64;
-                moved |= by != Vec2::ZERO;
+            } else {
+                self.mons[i].mm.x += keys.x as f64;
+                self.mons[i].mm.y += keys.y as f64;
+                moved |= keys != Vec2::ZERO;
             }
         }
         let spot = |v: f64, middle: f32, center: f32| center + (v as f32 - middle) * scale;

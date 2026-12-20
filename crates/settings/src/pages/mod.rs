@@ -2,6 +2,7 @@
 
 mod colors;
 mod general;
+mod lighting;
 mod screens;
 mod sound;
 mod style;

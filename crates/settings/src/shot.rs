@@ -3,7 +3,7 @@
 //! tells the app nothing. `DESKSPACE_SHOT_SIZE=760x560` and `DESKSPACE_SHOT_SCALE=2` change the window.
 
 use crate::{Part, Settings, Tab, looks, pictures};
-use deskspace_core::{Wallpaper, WidgetKind, config::{Edge, Style, WorldClock}};
+use deskspace_core::{Wallpaper, WidgetKind, config::{Edge, Style, WorldClock}, light::{Glow, Light}};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, pos2};
 use std::{
     path::PathBuf,
@@ -25,7 +25,7 @@ fn effect(name: &str) -> Wallpaper {
     Wallpaper::Effect { name: name.into() }
 }
 
-const PAGES: [Page; 19] = [
+const PAGES: [Page; 20] = [
     ("wallpaper", |s| s.tab = Tab::Wallpaper),
     ("wallpaper-adjust", |s| s.part = Part::Adjust),
     ("wallpaper-effect", |s| {
@@ -77,6 +77,11 @@ const PAGES: [Page; 19] = [
     ("style", |s| s.tab = Tab::Style),
     ("sound", |s| s.tab = Tab::Sound),
     ("colors", |s| s.tab = Tab::Colors),
+    ("lighting", |s| {
+        s.tab = Tab::Lighting;
+        s.config.lighting.keyboard = Light { on: true, glow: Glow::Rainbow, ..Default::default() };
+        s.config.lighting.mouse.on = true;
+    }),
     ("screens", |s| s.tab = Tab::Screens),
     ("general", |s| {
         s.tab = Tab::General;

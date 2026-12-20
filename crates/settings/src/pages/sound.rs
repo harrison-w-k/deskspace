@@ -19,7 +19,7 @@ impl Settings {
         let k = (rect.width() * m.scale / m.px.w as f32).max(rect.height() / 330.0);
         let at = Rect::from_center_size(rect.center(), vec2(rect.width() * s.width, s.height * k));
         let look = self.config.look(WidgetKind::Visualizer);
-        let [r, g, b] = self.tone(&look);
+        let [r, g, b] = self.tone(look.tone);
         let color = Color32::from_rgb(r, g, b).gamma_multiply(look.opacity);
         let time = if self.shot.is_some() { 1.7 } else { ui.input(|i| i.time) };
         visualize(&ui.painter_at(rect), at, &s, color, time as f32, k.max(0.6));

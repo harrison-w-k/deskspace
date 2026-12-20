@@ -2,6 +2,7 @@ pub mod config;
 pub mod http;
 pub mod layout;
 pub mod lbm;
+pub mod light;
 pub mod monitor;
 pub mod package;
 pub mod place;

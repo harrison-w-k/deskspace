@@ -54,6 +54,11 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   card and border. Under Widgets, each widget can differ from the rest in any of these, and its
   text goes to the side of the screen it is on, or the way you choose. The visualizer and the bars take your Windows accent color, the
   wallpaper's own color or one you pick, lightened if it is too dark to see.
+- **Lighting** of a HyperX Alloy Origins keyboard and a wired Glorious Model O: still, breathing, all colors or a
+  rainbow, in your accent color, the wallpaper's or one you pick, and off during goodnight. Off until you turn it on.
+  The keyboard gets its colors 20 times a second, as it forgets them otherwise. The mouse keeps them in its own memory,
+  which is only written to when something changed; `mouse-before.bin` beside the settings is what was in it at first.
+  How both are spoken to is known thanks to the [OpenRGB](https://openrgb.org) project.
 - **Goodnight by itself**: set its hours under General. A change by hand holds until the next of those times.
 
 In the settings window, changes apply as soon as you let go. Ctrl and + or - makes everything larger or smaller.

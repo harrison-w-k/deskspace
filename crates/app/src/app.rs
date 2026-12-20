@@ -5,13 +5,14 @@ use crate::{
     cursor::Cursor,
     desktop,
     gpu::effect_look,
-    media, phone, spectrum, still, vitals, weather,
+    lights, media, phone, spectrum, still, vitals, weather,
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, Rect as Area, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
     config::{Align, Face, Follow, Phone, Position, Style, Tone},
     layout::{Px, Zone},
+    light::{Glow, Light, Lighting},
     place, placed_monitors, secret, snap,
 };
 use deskspace_widgets::{
@@ -26,6 +27,7 @@ use std::{
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
+    sync::atomic::Ordering::Relaxed,
     time::{Duration, Instant},
 };
 use windows::{
@@ -131,6 +133,9 @@ struct App {
     painters: Option<Painters>,
     /// The highlight colours they were made with.
     tones: Vec<u32>,
+    keyboard: Option<lights::Keyboard>,
+    /// What the mouse was last told to show, the settings that came from and when that was.
+    mouse: Option<(lights::Show, (Light, bool), Instant)>,
     data: Data,
     /// The day the widgets were last painted for.
     day: NaiveDate,
@@ -236,6 +241,8 @@ pub fn run() -> Result<()> {
             drag: None,
             painters: None,
             tones: vec![],
+            keyboard: None,
+            mouse: None,
             day: Local::now().date_naive(),
             due: BTreeMap::new(),
             listener: None,
@@ -479,6 +486,7 @@ impl App {
 
     /// Runs or stops the player, whichever fits the moment, and keeps the watch timer only while needed.
     fn decide(&mut self) {
+        self.light();
         if let Some(still) = &mut self.still
             && !matches!(still.try_wait(), Ok(None))
         {
@@ -574,7 +582,11 @@ impl App {
 
     /// The highlight colour of a look.
     fn tone(&self, look: &Style) -> u32 {
-        match look.tone {
+        self.color(look.tone)
+    }
+
+    fn color(&self, tone: Tone) -> u32 {
+        match tone {
             Tone::Own([r, g, b]) => u32::from_be_bytes([0, r, g, b]),
             Tone::Wallpaper if self.tone.1.is_some() => widgets::visible(self.tone.1.unwrap_or_default()),
             _ => widgets::accent(),
@@ -584,7 +596,7 @@ impl App {
     /// Finds the wallpaper's colour, if that is wanted and the picture is another one than before.
     fn look_at_wallpaper(&self) {
         let main = self.mons.iter().find(|m| m.primary).or(self.mons.first());
-        let Some(main) = main.filter(|_| self.looks().iter().any(|l| l.tone == Tone::Wallpaper)) else { return };
+        let Some(main) = main.filter(|_| self.wants_wallpaper()) else { return };
         let (post, main, known) = (self.post(), main.path.clone(), self.tone.0.clone());
         background(move || {
             if let Ok(file) = still::shown(&main)
@@ -596,8 +608,47 @@ impl App {
         });
     }
 
+    /// Whether anything takes its colour from the wallpaper.
+    fn wants_wallpaper(&self) -> bool {
+        let Lighting { keyboard, mouse, .. } = self.config.lighting;
+        let lights = [keyboard, mouse].into_iter().filter(|l| l.on).map(|l| l.color);
+        self.looks().iter().map(|l| l.tone).chain(lights).any(|t| t == Tone::Wallpaper)
+    }
+
+    /// Tells the keyboard and the mouse what to show, if that is something else now.
+    fn light(&mut self) {
+        let Lighting { keyboard, mouse, sleeps } = self.config.lighting;
+        let dark = sleeps && self.goodnight;
+        let show = |light: Light| {
+            let [_, r, g, b] = self.color(light.color).to_be_bytes();
+            let light = if dark { Light { glow: Glow::Off, ..light } } else { light };
+            lights::Show { light, rgb: [r, g, b], moves: !self.battery }
+        };
+        let keys = show(keyboard);
+        // It moves by itself, so the battery doesn't matter.
+        let mouse_shows = lights::Show { moves: true, ..show(mouse) };
+        match &self.keyboard {
+            _ if !keyboard.on => self.keyboard = None,
+            Some(k) => k.set(keys),
+            None => self.keyboard = Some(lights::Keyboard::start(keys)),
+        }
+        if lights::MISSED.swap(false, Relaxed) || !mouse.on {
+            self.mouse = None;
+        }
+        let from = (mouse, dark);
+        // Colours that change by themselves would wear out its memory, so it follows those once an hour.
+        let soon = |(shown, by, at): &(lights::Show, (Light, bool), Instant)| {
+            *shown != mouse_shows && (*by != from || at.elapsed() > Duration::from_secs(3600))
+        };
+        if mouse.on && self.mouse.as_ref().is_none_or(soon) {
+            self.mouse = Some((mouse_shows, from, Instant::now()));
+            lights::set_mouse(mouse_shows);
+        }
+    }
+
     /// Takes on the highlight colours, if they are others now.
     fn recolor(&mut self) {
+        self.light();
         let tones: Vec<u32> = self.looks().iter().map(|l| self.tone(l)).collect();
         if tones != self.tones && self.painters.is_some() {
             self.painters = Painters::new(&self.config, |l| self.tone(l)).ok();
@@ -934,6 +985,7 @@ impl App {
     }
 
     fn every_minute(&mut self) {
+        self.light(); // the mouse may be back
         if self.arranging != 0 && !runs(self.arranging) {
             self.arrange(0); // the settings window ended without saying so
         }

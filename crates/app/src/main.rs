@@ -6,6 +6,7 @@ mod claude;
 mod cursor;
 mod desktop;
 mod gpu;
+mod lights;
 mod media;
 mod phone;
 mod player;

@@ -147,12 +147,16 @@ pub fn ink(ui: &mut Ui, s: &mut Style) {
 }
 
 pub fn tone(ui: &mut Ui, s: &mut Style) {
-    ui::row(ui, "Highlight color", "Bars, the sound line and whatever else stands out", |ui| {
-        let mut own = if let Tone::Own(c) = s.tone { c } else { [120, 200, 255] };
+    pick_tone(ui, "Highlight color", "Bars, the sound line and whatever else stands out", &mut s.tone);
+}
+
+pub fn pick_tone(ui: &mut Ui, name: &str, help: &str, tone: &mut Tone) {
+    ui::row(ui, name, help, |ui| {
+        let mut own = if let Tone::Own(c) = *tone { c } else { [120, 200, 255] };
         let tones = [(Tone::Windows, "Windows' accent"), (Tone::Wallpaper, "From the wallpaper"), (Tone::Own(own), "Yours")];
-        ui::choose(ui, &mut s.tone, &tones);
+        ui::choose(ui, tone, &tones);
         if own_color(ui, &mut own) {
-            s.tone = Tone::Own(own);
+            *tone = Tone::Own(own);
         }
     });
 }

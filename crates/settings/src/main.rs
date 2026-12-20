@@ -43,18 +43,20 @@ enum Tab {
     Style,
     Sound,
     Colors,
+    Lighting,
     Screens,
     General,
 }
 
 impl Tab {
-    const ALL: [(Tab, &str, &str); 8] = [
+    const ALL: [(Tab, &str, &str); 9] = [
         (Tab::Wallpaper, "\u{E91B}", "Wallpaper"),
         (Tab::Themes, "\u{E771}", "Themes"),
         (Tab::Widgets, "\u{E71D}", "Widgets"),
         (Tab::Style, "\u{E8D2}", "Style"),
         (Tab::Sound, "\u{E9E9}", "Sound"),
         (Tab::Colors, "\u{E790}", "Colors"),
+        (Tab::Lighting, "\u{E781}", "Lighting"),
         (Tab::Screens, "\u{E7F4}", "Screens"),
         (Tab::General, "\u{E713}", "General"),
     ];
@@ -392,9 +394,9 @@ impl Settings {
     }
 
     /// The colour of bars and other highlights in a style.
-    fn tone(&self, style: &Style) -> [u8; 3] {
+    fn tone(&self, tone: Tone) -> [u8; 3] {
         let still = || self.pictures.striking(&format!("still{}", self.picked)).or(self.pictures.striking("showing"));
-        match style.tone {
+        match tone {
             Tone::Windows => self.accent,
             Tone::Wallpaper => still().unwrap_or(self.accent),
             Tone::Own(c) => c,
@@ -420,7 +422,7 @@ impl Settings {
             world: c.world.clone(),
             ..Default::default()
         };
-        Sample { parts, scale, config, tone: self.tone(style) }
+        Sample { parts, scale, config, tone: self.tone(style.tone) }
     }
 
     fn paint_sample(&mut self, ui: &Ui, slot: &str, rect: Rect, mut sample: Sample) {
@@ -516,6 +518,7 @@ impl Settings {
         match self.tab {
             Tab::Style => self.style_top(ui),
             Tab::Sound => self.sound_top(ui),
+            Tab::Lighting => self.lighting_top(ui),
             _ => {}
         }
         let scroll = ScrollArea::vertical().id_salt(self.tab as u8).auto_shrink(false);
@@ -528,6 +531,7 @@ impl Settings {
                 Tab::Style => self.style(ui),
                 Tab::Sound => self.sound(ui),
                 Tab::Colors => self.colors(ui),
+                Tab::Lighting => self.lighting(ui),
                 Tab::Screens => self.screens(ui),
                 Tab::General => self.general(ui),
             }

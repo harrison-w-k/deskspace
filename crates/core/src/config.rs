@@ -1,4 +1,7 @@
-use crate::layout::{Angle, Framing, Rect};
+use crate::{
+    layout::{Angle, Framing, Rect},
+    light::Lighting,
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -442,6 +445,8 @@ pub struct Config {
     pub style: Style,
     /// Widget -> what is different about it. Everything else is as in `style`.
     pub looks: BTreeMap<WidgetKind, Parts>,
+    /// Of the keyboard and the mouse.
+    pub lighting: Lighting,
     /// Themes change everything but the fonts.
     pub keep_fonts: bool,
     pub sound: Sound,
@@ -500,6 +505,7 @@ impl Default for Config {
             aligns: BTreeMap::new(),
             style: Style::default(),
             looks: BTreeMap::new(),
+            lighting: Lighting::default(),
             keep_fonts: false,
             sound: Sound::default(),
             face: Face::Digital,

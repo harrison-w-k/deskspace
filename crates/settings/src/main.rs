@@ -417,6 +417,7 @@ impl Settings {
             sound: c.sound,
             face: c.face,
             clock_seconds: c.clock_seconds,
+            big_seconds: c.big_seconds,
             clock_24h: c.clock_24h,
             fahrenheit: c.fahrenheit,
             forecast: c.forecast,

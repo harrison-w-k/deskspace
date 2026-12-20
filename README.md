@@ -43,12 +43,13 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
-- **More widgets**: clock (digital, stacked, hands or in words, with seconds if you like), date, weather with a
+- **More widgets**: clock (digital, stacked, hands or in words, with seconds if you like, small or as large as the
+  rest; hidden on battery), date, weather with a
   forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
-  the month and the year is left.
+  the month and the year is done.
 - **Habit tracker**: squares for days as on GitHub, greener the more habits were done. Click a habit on the desktop
   to tick it for today, or a square first to tick an earlier day. Kept in `habits.json`.
-- **Productivity dashboard**: under Widgets, *Set it up* lays out clock, date, month and year left, habits, note,
+- **Productivity dashboard**: under Widgets, *Set it up* lays out clock, date, month and year done, habits, note,
   month and calendar on the screen picked there. *Put back how it was* undoes it while the settings stay open.
 - **Audio visualizer** is a line, ribbons, bars, dots or a wave that moves with whatever the PC is playing,
   bass in the middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.

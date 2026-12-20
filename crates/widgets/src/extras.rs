@@ -5,7 +5,7 @@ use crate::data;
 use chrono::{Datelike, NaiveDateTime, Offset, TimeZone};
 use deskspace_core::{
     config::{Vital, WorldClock},
-    place::{CELL, GRID_X, GRID_Y, HABIT_ROW, HABITS_Y, NOTE_MOST, habit_columns},
+    place::{CELL, GRID_X, GRID_Y, HABIT_ROW, HABIT_WIDE, HABITS_Y, NOTE_MOST, habit_columns},
 };
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER};
 
@@ -54,7 +54,10 @@ pub fn habit_tap(config: &Config, today: NaiveDate, x: f32, y: f32) -> Option<Ta
         return None;
     }
     let columns = habit_columns(config);
-    let column = (((x - 18.0) / ((w - 36.0) / columns as f32)) as usize).min(columns - 1);
+    let column = ((x - 18.0) / HABIT_WIDE) as usize;
+    if column >= columns || x > w {
+        return None;
+    }
     let i = ((y - HABITS_Y) / HABIT_ROW) as usize * columns + column;
     config.habits.get(i).map(|h| Tap::Habit(h.id))
 }
@@ -332,9 +335,9 @@ impl Painter {
         for (i, (name, from, to)) in parts.into_iter().enumerate() {
             let (percent, days) = left(now, from, to.unwrap_or(from));
             let y = 10.0 + 44.0 * i as f32;
-            let days = if days == 1 { "1 day".into() } else { format!("{days} days") };
-            self.pair((&name, 14.0, 0.95), (&format!("{percent}% left  ·  {days}"), 13.0, 0.84), y, 20.0, w)?;
-            self.bar(y + 25.0, w, percent, self.tone)?;
+            let days = if days == 1 { "1 day left".into() } else { format!("{days} days left") };
+            self.pair((&name, 14.0, 0.95), (&format!("{}% done  ·  {days}", 100 - percent), 13.0, 0.84), y, 20.0, w)?;
+            self.bar(y + 25.0, w, 100 - percent, self.tone)?;
         }
         Ok(())
     }
@@ -378,7 +381,9 @@ impl Painter {
             // A label needs room, so one squeezed against the last is left out.
             if new_month && named.is_none_or(|n| column >= n + 3) && column + 2 < weeks {
                 let at = (GRID_X + CELL * column as f32, 29.0, 44.0, 15.0);
-                self.text(&monday.format("%b").to_string(), at, 10.0, WHITE, 0.7, Style::Normal)?;
+                // A new year is named by its number.
+                let (label, alpha) = if monday.month() == 1 { (monday.format("%Y"), 0.95) } else { (monday.format("%b"), 0.7) };
+                self.text(&label.to_string(), at, 10.0, WHITE, alpha, Style::Normal)?;
                 named = Some(column);
             }
             for row in 0..7 {
@@ -401,7 +406,7 @@ impl Painter {
             }
         }
         let columns = habit_columns(c);
-        let wide = (w - 36.0) / columns as f32;
+        let wide = HABIT_WIDE;
         for (i, habit) in c.habits.iter().enumerate() {
             let (x, y) = (18.0 + wide * (i % columns) as f32, HABITS_Y + HABIT_ROW * (i / columns) as f32);
             let middle = y + HABIT_ROW / 2.0;
@@ -552,7 +557,8 @@ mod tests {
         let column: Vec<_> = (0..7).filter_map(|r| habit_tap(&c, today, last, GRID_Y + CELL * r as f32 + 5.0)).collect();
         assert!(column.contains(&Tap::Day(today)) && column.iter().all(|t| matches!(t, Tap::Day(d) if *d <= today)));
         assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + 10.0), Some(Tap::Habit(7)));
-        assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + HABIT_ROW + 10.0), Some(Tap::Habit(9)));
+        assert_eq!(habit_tap(&c, today, 40.0 + HABIT_WIDE, HABITS_Y + 10.0), Some(Tap::Habit(9)));
+        assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + HABIT_ROW + 10.0), None);
         assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + 3.0 * HABIT_ROW), None);
         assert_eq!(habit_tap(&c, today, 10.0, 10.0), None);
     }

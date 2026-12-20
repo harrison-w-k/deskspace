@@ -74,7 +74,7 @@ impl Settings {
                 }
             });
             self.snapping(ui);
-            let help = "Clock, date, what is left of the month and year, habits, note, month and calendar, laid out on this screen";
+            let help = "Clock, date, how much of the month and year is done, habits, note, month and calendar, laid out on this screen";
             ui::row(ui, "Productivity dashboard", help, |ui| {
                 if let Some(before) = self.before_dashboard.clone() {
                     if ui::button(ui, "\u{E7A7}", "Put back how it was").clicked() {
@@ -224,7 +224,12 @@ impl Settings {
                     let faces = [(Face::Digital, "Digital"), (Face::Stacked, "Stacked"), (Face::Analog, "Hands"), (Face::Words, "Words")];
                     ui::choose(ui, &mut self.config.face, &faces)
                 });
-                ui::row(ui, "Seconds", "", |ui| ui::toggle(ui, &mut self.config.clock_seconds, "Seconds"));
+                ui::row(ui, "Seconds", "Hidden on battery, to save power", |ui| ui::toggle(ui, &mut self.config.clock_seconds, "Seconds"));
+                if self.config.clock_seconds && self.config.face == Face::Digital {
+                    ui::row(ui, "Size of the seconds", "", |ui| {
+                        ui::choose(ui, &mut self.config.big_seconds, &[(false, "Small"), (true, "Same as the clock")])
+                    });
+                }
                 ui::row(ui, "24-hour clock", "", |ui| ui::toggle(ui, &mut self.config.clock_24h, "24-hour clock"));
             }
             WidgetKind::Weather => {
@@ -259,7 +264,7 @@ impl Settings {
             WidgetKind::World => self.world(ui),
             WidgetKind::Habits => self.habits(ui),
             WidgetKind::Progress => {
-                ui::quiet(ui, "Shows the percent of this month and this year that is still to come.");
+                ui::quiet(ui, "Shows how much of this month and this year is done, and the days left.");
             }
             WidgetKind::Visualizer => {
                 if ui::button(ui, "\u{E9E9}", "Its shape and size").clicked() {

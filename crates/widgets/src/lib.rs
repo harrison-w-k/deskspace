@@ -787,19 +787,30 @@ impl Painter {
         let second = if s.seconds { s.now.format("%S").to_string() } else { String::new() };
         match s.config.face {
             Face::Digital => {
-                let time = format!("{hour}:{minute}");
+                let big = s.config.big_seconds && !second.is_empty();
+                let (time, second) = if big { (format!("{hour}:{minute}:{second}"), String::new()) } else { (format!("{hour}:{minute}"), second) };
                 let small = if half.is_empty() && second.is_empty() { 0.0 } else { 46.0 };
                 // As large as the widest time allows, so it stays the same size all day.
-                let size = self.fit(if h24 { "00:00" } else { "10:00" }, 66.0, Style::Light, w - 34.0 - small)?;
+                let widest = match (h24, big) {
+                    (true, false) => "00:00",
+                    (false, false) => "10:00",
+                    (true, true) => "00:00:00",
+                    (false, true) => "10:00:00",
+                };
+                let size = self.fit(widest, 66.0, Style::Light, w - 34.0 - small)?;
                 let line = h / 2.0 + 23.0;
                 let wide = self.width(&time, size, Style::Light)?;
-                let beside = self.width(&half, 15.0, Style::Normal)?.max(self.width(&second, 19.0, Style::Normal)?);
-                let x = self.start(wide + if beside > 0.0 { 9.0 + beside } else { 0.0 }, 17.0, w);
-                self.on_line(&time, x, line, size, 0.97, Style::Light)?;
-                let after = x + wide + 9.0;
-                self.on_line(&half, after, line, 15.0, 0.78, Style::Normal)?;
+                let (half_wide, second_wide) = (self.width(&half, 15.0, Style::Normal)?, self.width(&second, 19.0, Style::Normal)?);
+                let beside = half_wide.max(second_wide);
+                let gap = if beside > 0.0 { 9.0 + beside } else { 0.0 };
+                let x = self.start(wide + gap, 17.0, w);
+                // On the right the time keeps to the edge, so what is beside it goes before it, lined up against it.
+                let (digits, end) = if self.align.get() == Align::Right { (x + gap, Some(x + beside)) } else { (x, None) };
+                let at = |own: f32| end.map_or(digits + wide + 9.0, |e| e - own);
+                self.on_line(&time, digits, line, size, 0.97, Style::Light)?;
+                self.on_line(&half, at(half_wide), line, 15.0, 0.78, Style::Normal)?;
                 let above = if h24 { line } else { line - 24.0 };
-                self.on_line(&second, after, above, 19.0, 0.86, Style::Normal)?;
+                self.on_line(&second, at(second_wide), above, 19.0, 0.86, Style::Normal)?;
             }
             Face::Stacked => {
                 let size = self.fit("00", 112.0, Style::Light, w - 72.0)?;
@@ -807,17 +818,20 @@ impl Painter {
                 let hour = s.now.format(if h24 { "%H" } else { "%I" }).to_string();
                 let each = [self.width(&hour, size, Style::Large)?, self.width(&minute, size, Style::Light)?];
                 let wide = each[0].max(each[1]);
-                let beside = self.width(&half, 14.0, Style::Normal)?.max(self.width(&second, 19.0, Style::Normal)?);
                 // In the middle are the large numbers alone; what is beside them is too small to count.
                 let (x, part) = match self.align.get() {
                     Align::Left => (18.0, 0.0),
                     Align::Center => ((w - wide) / 2.0, 0.5),
-                    Align::Right => (w - 18.0 - wide - if beside > 0.0 { 9.0 + beside } else { 0.0 }, 1.0),
+                    Align::Right => (w - 18.0 - wide, 1.0),
                 };
                 self.on_line(&hour, x + (wide - each[0]) * part, lines[0], size, 0.97, Style::Large)?;
                 self.on_line(&minute, x + (wide - each[1]) * part, lines[1], size, 0.86, Style::Light)?;
-                self.on_line(&half, x + wide + 9.0, lines[0], 14.0, 0.78, Style::Normal)?;
-                self.on_line(&second, x + wide + 9.0, lines[1], 19.0, 0.86, Style::Normal)?;
+                // Beside the numbers on the side away from the edge they keep to.
+                let at = |text: &str, size| -> Result<f32> {
+                    Ok(if part == 1.0 { x - 9.0 - self.width(text, size, Style::Normal)? } else { x + wide + 9.0 })
+                };
+                self.on_line(&half, at(&half, 14.0)?, lines[0], 14.0, 0.78, Style::Normal)?;
+                self.on_line(&second, at(&second, 19.0)?, lines[1], 19.0, 0.86, Style::Normal)?;
             }
             Face::Analog => {
                 let (middle, long) = (Vector2 { x: w / 2.0, y: h / 2.0 }, w.min(h) / 2.0 - 12.0);
@@ -1600,9 +1614,10 @@ mod tests {
             for face in [Face::Digital, Face::Stacked, Face::Analog, Face::Words] {
                 let mut high = 0;
                 for column in 0..2 {
-                    let config = Config { face, clock_24h: column == 1, ..config.clone() };
+                    let config = Config { face, clock_24h: column == 1, big_seconds: side > 0.0, ..config.clone() };
                     let now = now + chrono::Duration::minutes(column * 739);
-                    let shown = Scene { seconds: column == 1 || config.clock_seconds, ..scene(&config, &data, now) };
+                    let align = if column == 1 { Align::Right } else { Align::Left };
+                    let shown = Scene { seconds: true, align, ..scene(&config, &data, now) };
                     high = all.put(&painter, WidgetKind::Clock, &m, &shown, (px(side + 10.0 + 318.0 * column as f32), y)).1;
                 }
                 y += high + px(4.0);

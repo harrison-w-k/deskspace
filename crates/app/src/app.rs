@@ -1123,7 +1123,7 @@ impl App {
                 if !days.remove(&day) {
                     days.insert(day);
                 }
-                let _ = deskspace_core::config::save_done(&self.data.done);
+                let _ = deskspace_core::config::save_done(&self.data.done, &self.config.habits);
             }
             None => return,
         }

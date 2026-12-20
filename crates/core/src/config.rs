@@ -130,7 +130,7 @@ impl WidgetKind {
             Self::Note => "Note",
             Self::Countdown => "Countdown",
             Self::World => "World clocks",
-            Self::Progress => "Month and year left",
+            Self::Progress => "Month and year done",
             Self::Habits => "Habit tracker",
             Self::Goodnight => "Goodnight button",
         }
@@ -404,12 +404,57 @@ pub struct Habit {
 /// Habit -> the days it was done, as "2026-12-20". Written only by the background app, when one is ticked.
 pub type Done = BTreeMap<i64, BTreeSet<String>>;
 
+const HABITS: &str = "habits.md";
+
+/// From habits.md, or else the habits.json kept before it.
 pub fn load_done() -> Done {
-    load("habits.json")
+    match fs::read_to_string(dir().join(HABITS)) {
+        Ok(text) => read_done(&text),
+        Err(_) => load("habits.json"),
+    }
 }
 
-pub fn save_done(done: &Done) -> io::Result<()> {
-    save("habits.json", done)
+pub fn save_done(done: &Done, habits: &[Habit]) -> io::Result<()> {
+    fs::create_dir_all(dir())?;
+    let path = dir().join(HABITS);
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, write_done(done, habits))?;
+    fs::rename(tmp, path)
+}
+
+/// A table with a row for each day and a column for each habit, newest day first. The comment says which habit each
+/// column is, so a renamed one keeps its days.
+fn write_done(done: &Done, habits: &[Habit]) -> String {
+    let gone = done.keys().filter(|id| !habits.iter().any(|h| h.id == **id)).map(|&id| (id, format!("Habit {id}")));
+    let columns: Vec<(i64, String)> = habits.iter().map(|h| (h.id, h.name.replace('|', "/"))).chain(gone).collect();
+    let ids: Vec<String> = columns.iter().map(|c| c.0.to_string()).collect();
+    let mut text = format!("# Habits\n\n<!-- DeskSpace habit ids: {} -->\n\n", ids.join(", "));
+    text += &format!("| Day |{}\n|---|{}\n", columns.iter().map(|c| format!(" {} |", c.1)).collect::<String>(), "---|".repeat(columns.len()));
+    let days: BTreeSet<&String> = done.values().flatten().collect();
+    for day in days.into_iter().rev() {
+        let marks: String = columns.iter().map(|c| if done.get(&c.0).is_some_and(|d| d.contains(day)) { " x |" } else { "   |" }).collect();
+        text += &format!("| {day} |{marks}\n");
+    }
+    text
+}
+
+fn read_done(text: &str) -> Done {
+    let ids: Vec<i64> = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("<!-- DeskSpace habit ids:")?.strip_suffix("-->").map(str::to_string))
+        .map(|l| l.split(',').filter_map(|id| id.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    let mut done = Done::new();
+    for line in text.lines().filter(|l| l.trim_start().starts_with("| ") && l.contains('-')) {
+        let cells: Vec<&str> = line.trim().trim_matches('|').split('|').map(str::trim).collect();
+        let Some((day, marks)) = cells.split_first().filter(|(d, _)| d.len() == 10 && d.as_bytes()[4] == b'-') else { continue };
+        for (id, mark) in ids.iter().zip(marks) {
+            if !mark.is_empty() {
+                done.entry(*id).or_default().insert(day.to_string());
+            }
+        }
+    }
+    done
 }
 
 /// The green of GitHub's squares.
@@ -502,6 +547,8 @@ pub struct Config {
     pub sound: Sound,
     pub face: Face,
     pub clock_seconds: bool,
+    /// Seconds as large as the hours and minutes, on the digital face.
+    pub big_seconds: bool,
     /// Show the next days under the weather.
     pub forecast: bool,
     /// Rows of the system widget.
@@ -563,6 +610,7 @@ impl Default for Config {
             sound: Sound::default(),
             face: Face::Digital,
             clock_seconds: false,
+            big_seconds: false,
             forecast: false,
             vitals: [Vital::Processor, Vital::Graphics, Vital::Memory].into(),
             note: String::new(),
@@ -718,6 +766,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn habits_go_to_markdown_and_back() {
+        let habit = |id, name: &str| Habit { id, name: name.into() };
+        let mut done = Done::new();
+        done.entry(1).or_default().extend(["2026-12-19".to_string(), "2026-12-20".into()]);
+        done.entry(7).or_default().insert("2026-12-20".into());
+        done.entry(9).or_default().insert("2026-11-02".into());
+        let text = write_done(&done, &[habit(7, "Read | write"), habit(1, "Run")]);
+        assert!(text.contains("| Day | Read / write | Run | Habit 9 |"), "{text}");
+        assert!(text.find("2026-12-20").unwrap() < text.find("2026-11-02").unwrap());
+        assert_eq!(read_done(&text), done);
+    }
 
     #[test]
     fn looks_change_only_what_they_say() {

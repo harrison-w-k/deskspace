@@ -13,6 +13,7 @@ pub const GAP: f32 = 12.0;
 pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
     match kind {
         WidgetKind::Clock => match config.face {
+            Face::Digital if config.clock_seconds && config.big_seconds => (380.0, 92.0),
             Face::Digital => (300.0, 92.0),
             Face::Stacked => (200.0, 220.0),
             Face::Analog => (200.0, 200.0),
@@ -49,8 +50,11 @@ pub const HABITS_Y: f32 = 156.0;
 pub const HABIT_ROW: f32 = 26.0;
 
 /// How many habits go side by side.
+/// The width of each habit's box and name, side by side.
+pub const HABIT_WIDE: f32 = 190.0;
+
 pub fn habit_columns(config: &Config) -> usize {
-    ((habits_size(config).0 - 36.0) / 220.0).max(1.0) as usize
+    ((habits_size(config).0 - 36.0) / HABIT_WIDE).max(1.0) as usize
 }
 
 pub fn habits_size(config: &Config) -> (f32, f32) {
@@ -60,7 +64,7 @@ pub fn habits_size(config: &Config) -> (f32, f32) {
     let weeks = config.habit_weeks.clamp(13, 53) as f32;
     let w = (GRID_X + CELL * weeks + 15.0).max(300.0);
     let n = config.habits.len();
-    let across = ((w - 36.0) / 220.0).max(1.0) as usize;
+    let across = ((w - 36.0) / HABIT_WIDE).max(1.0) as usize;
     (w, HABITS_Y + HABIT_ROW * n.div_ceil(across) as f32 + 8.0)
 }
 

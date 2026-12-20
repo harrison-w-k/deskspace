@@ -1,7 +1,7 @@
 use crate::{Settings, Tab, arrows, dress, find, snap, ui};
 use deskspace_core::{
     Rect as Mm, WidgetKind,
-    config::{Countdown, Face, PHONE_PORT, Position, Vital, WorldClock},
+    config::{Countdown, Face, Habit, PHONE_PORT, Position, Vital, WorldClock},
     place, secret,
 };
 use eframe::egui::{
@@ -44,6 +44,8 @@ fn icon(kind: WidgetKind) -> &'static str {
         WidgetKind::Note => "\u{E70B}",
         WidgetKind::Countdown => "\u{E916}",
         WidgetKind::World => "\u{E774}",
+        WidgetKind::Progress => "\u{E9D9}",
+        WidgetKind::Habits => "\u{E73A}",
         WidgetKind::Goodnight => "\u{E708}",
     }
 }
@@ -72,6 +74,21 @@ impl Settings {
                 }
             });
             self.snapping(ui);
+            let help = "Clock, date, what is left of the month and year, habits, note, month and calendar, laid out on this screen";
+            ui::row(ui, "Productivity dashboard", help, |ui| {
+                if let Some(before) = self.before_dashboard.clone() {
+                    if ui::button(ui, "\u{E7A7}", "Put back how it was").clicked() {
+                        let c = &mut self.config;
+                        (c.widgets, c.places, c.sizes, c.looks, c.habits, c.habit_weeks) =
+                            (before.widgets, before.places, before.sizes, before.looks, before.habits, before.habit_weeks);
+                        self.before_dashboard = None;
+                    }
+                } else if ui::button(ui, "\u{E80A}", "Set it up").clicked() {
+                    self.before_dashboard = Some(self.config.clone());
+                    let m = self.mons[self.picked].clone();
+                    place::dashboard(&mut self.config, &m);
+                }
+            });
         });
         ui::card(ui, "Shown on the desktop", "", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -240,6 +257,10 @@ impl Settings {
             }
             WidgetKind::Countdown => self.countdown(ui),
             WidgetKind::World => self.world(ui),
+            WidgetKind::Habits => self.habits(ui),
+            WidgetKind::Progress => {
+                ui::quiet(ui, "Shows the percent of this month and this year that is still to come.");
+            }
             WidgetKind::Visualizer => {
                 if ui::button(ui, "\u{E9E9}", "Its shape and size").clicked() {
                     self.tab = Tab::Sound;
@@ -353,6 +374,32 @@ impl Settings {
             ui::quiet(ui, text);
         } else {
             ui::quiet(ui, "Choose a day to start counting.");
+        }
+    }
+
+    fn habits(&mut self, ui: &mut Ui) {
+        ui::quiet(ui, "Click a habit on the desktop to tick it for today, or a square first to tick an earlier day.");
+        let mut gone = None;
+        for (i, habit) in self.config.habits.iter_mut().enumerate() {
+            ui.push_id(habit.id, |ui| {
+                ui.horizontal(|ui| {
+                    ui.name_inputs("Habit", |ui| ui.add(ui::field(&mut habit.name, "Name", 220.0)));
+                    if ui::icon_button(ui, "\u{E74D}", &format!("Remove {}", habit.name)).clicked() {
+                        gone = Some(i);
+                    }
+                });
+            });
+        }
+        if let Some(i) = gone {
+            self.config.habits.remove(i);
+        }
+        if self.config.habits.len() < 8 && ui::button(ui, "\u{E710}", "Add a habit").clicked() {
+            let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            self.config.habits.push(Habit { id, name: String::new() });
+        }
+        ui::row(ui, "Weeks shown", "", |ui| ui.add(DragValue::new(&mut self.config.habit_weeks).range(13..=53).suffix(" weeks")));
+        if !self.config.looks.contains_key(&WidgetKind::Habits) && ui::button(ui, "", "GitHub's green").clicked() {
+            self.config.green_habits();
         }
     }
 

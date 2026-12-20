@@ -16,6 +16,8 @@ pub enum Wallpaper {
     #[default]
     Windows,
     Image { path: PathBuf },
+    /// Pure black, with the widgets still on. Goodnight hides those too.
+    Black,
     Video { path: PathBuf },
     Effect { name: String },
     /// A Wallpaper Engine scene: its `scene.pkg`.
@@ -87,11 +89,14 @@ pub enum WidgetKind {
     Note,
     Countdown,
     World,
+    /// How much of the month and the year is left.
+    Progress,
+    Habits,
     Goodnight,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 14] = [
+    pub const ALL: [WidgetKind; 16] = [
         Self::Clock,
         Self::Date,
         Self::Media,
@@ -105,6 +110,8 @@ impl WidgetKind {
         Self::Note,
         Self::Countdown,
         Self::World,
+        Self::Progress,
+        Self::Habits,
         Self::Goodnight,
     ];
 
@@ -123,6 +130,8 @@ impl WidgetKind {
             Self::Note => "Note",
             Self::Countdown => "Countdown",
             Self::World => "World clocks",
+            Self::Progress => "Month and year left",
+            Self::Habits => "Habit tracker",
             Self::Goodnight => "Goodnight button",
         }
     }
@@ -184,6 +193,11 @@ pub struct Style {
     pub ink: Ink,
     /// Everything in large square pixels.
     pub blocky: bool,
+    pub finish: Finish,
+    /// How see-through liquid glass is inside, 0 to 1.
+    pub clear: f32,
+    /// Thickness of the high contrast outline, 1 to 5.
+    pub outline: f32,
     /// Bars, the sound line and other highlights.
     pub tone: Tone,
     pub card: Card,
@@ -215,6 +229,9 @@ impl Default for Style {
             capitals: false,
             ink: Ink::White,
             blocky: false,
+            finish: Finish::Plain,
+            clear: 0.7,
+            outline: 2.0,
             tone: Tone::Windows,
             card: Card::None,
             card_alpha: 0.35,
@@ -249,6 +266,18 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+/// What the text and bars are made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Finish {
+    #[default]
+    Plain,
+    /// See-through inside, with light on the edges.
+    Glass,
+    /// Solid, with an outline in the opposite brightness.
+    Contrast,
 }
 
 /// The colour of a border.
@@ -365,6 +394,27 @@ pub struct WorldClock {
     pub zone: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Habit {
+    /// When it was made, so a renamed one keeps its days and a new one never gets an old one's.
+    pub id: i64,
+    pub name: String,
+}
+
+/// Habit -> the days it was done, as "2026-12-20". Written only by the background app, when one is ticked.
+pub type Done = BTreeMap<i64, BTreeSet<String>>;
+
+pub fn load_done() -> Done {
+    load("habits.json")
+}
+
+pub fn save_done(done: &Done) -> io::Result<()> {
+    save("habits.json", done)
+}
+
+/// The green of GitHub's squares.
+pub const HABIT_GREEN: [u8; 3] = [57, 211, 83];
+
 /// A whole look, kept under a name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -459,6 +509,9 @@ pub struct Config {
     pub note: String,
     pub countdown: Option<Countdown>,
     pub world: Vec<WorldClock>,
+    pub habits: Vec<Habit>,
+    /// How many weeks the habit tracker shows, 13 to 53.
+    pub habit_weeks: u32,
     /// Looks saved by name.
     pub themes: BTreeMap<String, Theme>,
     pub city: Option<City>,
@@ -515,6 +568,8 @@ impl Default for Config {
             note: String::new(),
             countdown: None,
             world: vec![],
+            habits: vec![],
+            habit_weeks: 26,
             themes: BTreeMap::new(),
             city: None,
             fahrenheit: true,
@@ -600,6 +655,7 @@ impl Config {
         }
         // Edited by hand or by a later version, so nothing here is trusted to be in range.
         c.sizes.values_mut().for_each(|s| *s = if s.is_finite() { s.clamp(0.5, 2.5) } else { 1.0 });
+        c.habit_weeks = c.habit_weeks.clamp(13, 53);
         let s = &mut c.sound;
         (s.width, s.height) = (s.width.clamp(0.15, 1.0), s.height.clamp(60.0, 300.0));
         (s.jitter, s.thickness) = (s.jitter.clamp(0.0, 1.0), s.thickness.clamp(1.0, 8.0));
@@ -622,6 +678,14 @@ impl Config {
             self.looks.remove(&kind);
         } else {
             self.looks.insert(kind, own);
+        }
+    }
+
+    /// The habit tracker in green, unless it has a look of its own.
+    pub fn green_habits(&mut self) {
+        if !self.looks.contains_key(&WidgetKind::Habits) {
+            let look = Style { tone: Tone::Own(HABIT_GREEN), ..self.style.clone() };
+            self.set_look(WidgetKind::Habits, &look);
         }
     }
 

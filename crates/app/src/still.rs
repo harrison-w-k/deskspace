@@ -108,6 +108,15 @@ pub fn run() -> Result<()> {
 
 /// Draws every monitor's part into `folder`, one PNG each, in the order of `mons`. `at` is the second of an effect.
 pub fn render(config: &Config, mons: &[Monitor], folder: &Path, name: &str, at: f32) -> Result<Vec<PathBuf>> {
+    if config.wallpaper == Wallpaper::Black {
+        let black = |(i, m): (usize, &Monitor)| {
+            let (w, h) = (m.px.w as u32, m.px.h as u32);
+            let file = folder.join(format!("{name}-{i}.png"));
+            write_png(&file, w, h, w * 4, &[0, 0, 0, 255].repeat((w * h) as usize))?;
+            Ok(file)
+        };
+        return mons.iter().enumerate().map(black).collect();
+    }
     let gpu = Gpu::new()?;
     let mut source = gpu.open(config, mons)?;
     match &mut source {

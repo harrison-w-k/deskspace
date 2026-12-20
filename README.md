@@ -19,7 +19,7 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Snap into place** (Screens and Widgets): what you drag lines up with the edges and middles around it, with a guide
   line. Widgets also keep the usual spacing. Turn it off on either page; the arrow keys never snap.
   They move what you clicked last by one pixel, or a screen by one millimeter, and ten with Shift.
-- **Wallpaper**: a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
+- **Wallpaper**: plain black (widgets stay, unlike goodnight), a picture, a video, a built-in effect, or one of your downloaded Wallpaper Engine *video* and
   *scene* wallpapers. Scenes show their layers, animated pictures and the most used effects, but not particles,
   text, sound, scripts, jointed "puppet" pictures or 3D models. *Web* wallpapers are not supported.
 - **Built-in effects**: Aurora, Starfield, Rain, Room, Waves, Nebula, Fireflies, Snow, Lava, Sunset grid, Blocks and
@@ -44,14 +44,20 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
   The phone must be able to reach the PC: on campus or guest Wi-Fi, use Tailscale on both.
 - **More widgets**: clock (digital, stacked, hands or in words, with seconds if you like), date, weather with a
-  forecast, now playing, Google Calendar, month, note with check boxes, countdown and world clocks.
+  forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
+  the month and the year is left.
+- **Habit tracker**: squares for days as on GitHub, greener the more habits were done. Click a habit on the desktop
+  to tick it for today, or a square first to tick an earlier day. Kept in `habits.json`.
+- **Productivity dashboard**: under Widgets, *Set it up* lays out clock, date, month and year left, habits, note,
+  month and calendar on the screen picked there. *Put back how it was* undoes it while the settings stay open.
 - **Audio visualizer** is a line, ribbons, bars, dots or a wave that moves with whatever the PC is playing,
   bass in the middle. It stops when it's quiet, covered by a maximized app, on battery or in goodnight.
 - **System vitals** shows processor, graphics, memory, disk, network and battery, whichever you choose, with
   temperatures where the PC reports them. It needs no admin rights, and leaves a sleeping graphics chip asleep.
 - **Styles**: ready-made ones, from blocky pixels to handwriting, or your own: any installed font (the list shows
   each in its own letters) and another for the clock, weight, color, italics, spacing, shadow or glow,
-  card and border. Under Widgets, each widget can differ from the rest in any of these, and its
+  card and border, and a finish: liquid glass (clear inside, light on its edges) or high contrast (solid,
+  with an outline). Under Widgets, each widget can differ from the rest in any of these, and its
   text goes to the side of the screen it is on, or the way you choose. The visualizer and the bars take your Windows accent color, the
   wallpaper's own color or one you pick, lightened if it is too dark to see.
 - **Lighting** of a HyperX Alloy Origins keyboard and a wired Glorious Model O: still, breathing, all colors or a

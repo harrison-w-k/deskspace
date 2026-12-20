@@ -2,7 +2,7 @@
 
 use deskspace_core::{
     Wallpaper,
-    config::{Card, Edge, EffectLook, Face, Ink, Shape, Sound, Style, Theme, Tone, Weight},
+    config::{Card, Edge, EffectLook, Face, Finish, Ink, Shape, Sound, Style, Theme, Tone, Weight},
 };
 
 static PICTURES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/effects.rs"));
@@ -53,6 +53,8 @@ pub fn styles() -> Vec<(&'static str, Style)> {
     vec![
         ("Windows", Style::default()),
         ("Glass", Style { card: Card::Light, card_alpha: 0.16, corners: 20.0, shadow: 0.35, ..Default::default() }),
+        ("Liquid glass", Style { finish: Finish::Glass, weight: bold, shadow: 0.45, opacity: 1.0, ..style("Segoe UI Variable Display") }),
+        ("High contrast", Style { finish: Finish::Contrast, weight: bold, shadow: 0.0, opacity: 1.0, ..Default::default() }),
         ("Smoke", Style { card: Card::Dark, card_alpha: 0.5, corners: 16.0, shadow: 0.2, ..Default::default() }),
         (
             "Minimal",

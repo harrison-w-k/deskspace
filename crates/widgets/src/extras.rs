@@ -3,7 +3,10 @@
 use super::*;
 use crate::data;
 use chrono::{Datelike, NaiveDateTime, Offset, TimeZone};
-use deskspace_core::{config::{Vital, WorldClock}, place::NOTE_MOST};
+use deskspace_core::{
+    config::{Vital, WorldClock},
+    place::{CELL, GRID_X, GRID_Y, HABIT_ROW, HABITS_Y, NOTE_MOST, habit_columns},
+};
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER};
 
 /// Nearly white and nearly black, for text on the highlight colour. Pure white would become the chosen ink.
@@ -21,8 +24,48 @@ pub fn unset(config: &Config, kind: WidgetKind) -> bool {
         WidgetKind::Note => config.note.trim().is_empty(),
         WidgetKind::Countdown => countdown_date(config).is_none(),
         WidgetKind::World => config.world.is_empty(),
+        WidgetKind::Habits => config.habits.is_empty(),
         _ => false,
     }
+}
+
+/// What a click on the habit tracker landed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tap {
+    Day(NaiveDate),
+    Habit(i64),
+}
+
+/// The first day of the habit tracker: as many weeks back as it shows, at the start of a week.
+fn first_day(config: &Config, today: NaiveDate) -> NaiveDate {
+    let into = (today.weekday().num_days_from_monday() + 7 - week_start()) % 7;
+    today - chrono::Days::new((into + 7 * (config.habit_weeks.clamp(13, 53) - 1)) as u64)
+}
+
+/// The day or habit at a point of the habit tracker, at 100% scaling.
+pub fn habit_tap(config: &Config, today: NaiveDate, x: f32, y: f32) -> Option<Tap> {
+    let (w, _) = deskspace_core::place::habits_size(config);
+    if (GRID_Y..GRID_Y + 7.0 * CELL).contains(&y) && x >= GRID_X {
+        let (column, row) = (((x - GRID_X) / CELL) as u32, ((y - GRID_Y) / CELL) as u32);
+        let day = first_day(config, today) + chrono::Days::new((column * 7 + row) as u64);
+        return (column < config.habit_weeks.clamp(13, 53) && day <= today).then_some(Tap::Day(day));
+    }
+    if y < HABITS_Y || x < 18.0 {
+        return None;
+    }
+    let columns = habit_columns(config);
+    let column = (((x - 18.0) / ((w - 36.0) / columns as f32)) as usize).min(columns - 1);
+    let i = ((y - HABITS_Y) / HABIT_ROW) as usize * columns + column;
+    config.habits.get(i).map(|h| Tap::Habit(h.id))
+}
+
+/// How much of the time from `from` to `to` is left, in percent, and the days from today on.
+fn left(now: NaiveDateTime, from: NaiveDate, to: NaiveDate) -> (u32, i64) {
+    let start = |d: NaiveDate| d.and_hms_opt(0, 0, 0).unwrap_or_default();
+    let (all, rest) = ((start(to) - start(from)).num_seconds().max(1), (start(to) - now).num_seconds().max(0));
+    let percent = (100.0 * rest as f64 / all as f64).round() as u32;
+    // Never none while some is left.
+    (if rest > 0 { percent.max(1) } else { 0 }, (to - now.date()).num_days())
 }
 
 fn countdown_date(config: &Config) -> Option<NaiveDate> {
@@ -278,6 +321,102 @@ impl Painter {
         Ok(())
     }
 
+    pub(super) fn progress(&self, s: &Scene, w: f32) -> Result<()> {
+        let (now, today) = (s.now.naive_local(), s.now.date_naive());
+        let month = today.with_day(1).unwrap_or(today);
+        let year = today.with_ordinal(1).unwrap_or(today);
+        let parts = [
+            (today.format("%B").to_string(), month, month.checked_add_months(chrono::Months::new(1))),
+            (today.format("%Y").to_string(), year, year.with_year(year.year() + 1)),
+        ];
+        for (i, (name, from, to)) in parts.into_iter().enumerate() {
+            let (percent, days) = left(now, from, to.unwrap_or(from));
+            let y = 10.0 + 44.0 * i as f32;
+            let days = if days == 1 { "1 day".into() } else { format!("{days} days") };
+            self.pair((&name, 14.0, 0.95), (&format!("{percent}% left  ·  {days}"), 13.0, 0.84), y, 20.0, w)?;
+            self.bar(y + 25.0, w, percent, self.tone)?;
+        }
+        Ok(())
+    }
+
+    /// Squares for days, as on GitHub, darker the fewer habits were done, and today's habits to tick below.
+    pub(super) fn habits(&self, s: &Scene, w: f32) -> Result<()> {
+        let c = s.config;
+        if c.habits.is_empty() {
+            return self.note("Habits", "Add some in DeskSpace", w);
+        }
+        self.clickable((0.0, 0.0, w, HABITS_Y + HABIT_ROW * c.habits.len() as f32))?;
+        let today = s.now.date_naive();
+        let done = |id: &i64, day: NaiveDate| s.data.done.get(id).is_some_and(|d| d.contains(&day.to_string()));
+        let count = |day| c.habits.iter().filter(|h| done(&h.id, day)).count();
+        let picked = s.data.habit_day.filter(|&d| d <= today).unwrap_or(today);
+        let all = c.habits.len();
+        let mut streak = 0;
+        let mut day = if count(today) > 0 { today } else { today.pred_opt().unwrap_or(today) };
+        while count(day) > 0 && streak < 10_000 {
+            streak += 1;
+            day = day.pred_opt().unwrap_or(day);
+        }
+        let mut told = if picked == today {
+            format!("{} of {all} today", count(today))
+        } else {
+            format!("{}  ·  {} of {all}", picked.format("%a, %b %-d"), count(picked))
+        };
+        if picked == today && streak > 1 {
+            told += &format!("  ·  {streak} day streak");
+        }
+        self.pair(("Habits", 14.0, 0.95), (&told, 13.0, 0.84), 8.0, 20.0, w)?;
+        let (first, weeks, start) = (first_day(c, today), c.habit_weeks.clamp(13, 53), week_start());
+        for row in [1, 3, 5] {
+            let name = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][((row + start) % 7) as usize];
+            self.text(name, (16.0, GRID_Y + CELL * row as f32 - 2.0, 26.0, 15.0), 10.0, WHITE, 0.7, Style::Normal)?;
+        }
+        let mut named: Option<u32> = None;
+        for column in 0..weeks {
+            let monday = first + chrono::Days::new(column as u64 * 7);
+            let new_month = column == 0 || (monday - chrono::Days::new(7)).month() != monday.month();
+            // A label needs room, so one squeezed against the last is left out.
+            if new_month && named.is_none_or(|n| column >= n + 3) && column + 2 < weeks {
+                let at = (GRID_X + CELL * column as f32, 29.0, 44.0, 15.0);
+                self.text(&monday.format("%b").to_string(), at, 10.0, WHITE, 0.7, Style::Normal)?;
+                named = Some(column);
+            }
+            for row in 0..7 {
+                let day = monday + chrono::Days::new(row);
+                if day > today {
+                    break;
+                }
+                let at = (GRID_X + CELL * column as f32, GRID_Y + CELL * row as f32, CELL - 3.0, CELL - 3.0);
+                match count(day) {
+                    0 => self.round(at, 2.5, WHITE, 0.13)?,
+                    n => {
+                        let level = (4 * n).div_ceil(all).clamp(1, 4);
+                        self.round(at, 2.5, self.tone, [0.4, 0.6, 0.8, 1.0][level - 1])?;
+                    }
+                }
+                if day == picked && picked != today {
+                    let ring = (at.0 - 1.0, at.1 - 1.0, at.2 + 2.0, at.3 + 2.0);
+                    unsafe { self.target.DrawRoundedRectangle(&rounded(ring, 3.0), &self.brush(WHITE, 0.95)?, 1.4, None) };
+                }
+            }
+        }
+        let columns = habit_columns(c);
+        let wide = (w - 36.0) / columns as f32;
+        for (i, habit) in c.habits.iter().enumerate() {
+            let (x, y) = (18.0 + wide * (i % columns) as f32, HABITS_Y + HABIT_ROW * (i / columns) as f32);
+            let middle = y + HABIT_ROW / 2.0;
+            if done(&habit.id, picked) {
+                self.round((x, middle - 7.0, 14.0, 14.0), 3.5, self.tone, 1.0)?;
+                self.icon("\u{E73E}", (x, middle - 7.0, 14.0, 14.0), 10.0, on_highlight(self.tone), 1.0)?;
+            } else {
+                self.square((x + 0.5, middle - 6.5, 13.0, 13.0))?;
+            }
+            let alpha = if done(&habit.id, picked) { 0.7 } else { 0.95 };
+            self.text(&habit.name, (x + 22.0, y, wide - 26.0, HABIT_ROW), 13.5, WHITE, alpha, Style::Normal)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn vitals(&self, v: &Vitals, s: &Scene, w: f32) -> Result<()> {
         let with = |load, temp: Option<u32>| match temp {
             Some(t) => format!("{load}%  ·  {t}°C"),
@@ -391,6 +530,34 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_counts_down() {
+        let at = |m, d, h| NaiveDate::from_ymd_opt(2026, m, d).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
+        let next_year = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(left(at(12, 20, 0), day(12, 1), next_year), (39, 12));
+        assert_eq!(left(at(12, 20, 0), day(1, 1), next_year), (3, 12));
+        assert_eq!(left(at(12, 31, 23), day(12, 1), next_year), (1, 1));
+        assert_eq!(left(at(1, 1, 0), day(1, 1), next_year), (100, 365));
+    }
+
+    #[test]
+    fn a_tap_finds_its_day_and_habit() {
+        use deskspace_core::config::Habit;
+        let habit = |id, name: &str| Habit { id, name: name.into() };
+        let c = Config { habits: vec![habit(7, "Read"), habit(9, "Run")], habit_weeks: 26, ..Default::default() };
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        let first = first_day(&c, today);
+        assert_eq!(habit_tap(&c, today, GRID_X + 5.0, GRID_Y + 5.0), Some(Tap::Day(first)));
+        let last = GRID_X + CELL * 25.0 + 5.0;
+        let column: Vec<_> = (0..7).filter_map(|r| habit_tap(&c, today, last, GRID_Y + CELL * r as f32 + 5.0)).collect();
+        assert!(column.contains(&Tap::Day(today)) && column.iter().all(|t| matches!(t, Tap::Day(d) if *d <= today)));
+        assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + 10.0), Some(Tap::Habit(7)));
+        assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + HABIT_ROW + 10.0), Some(Tap::Habit(9)));
+        assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + 3.0 * HABIT_ROW), None);
+        assert_eq!(habit_tap(&c, today, 10.0, 10.0), None);
+    }
+
+    #[test]
     fn note_lines_become_a_checklist() {
         let read = ["milk", "- milk", "[ ] milk", "- [x] milk", "[X]milk", "-5 outside", "  "].map(mark);
         use Mark::*;
@@ -476,6 +643,11 @@ mod tests {
         };
         let past = Config { countdown: countdown("Moved in", "2024-03-01"), clock_24h: true, ..Default::default() };
         let none = Config { vitals: Default::default(), ..Default::default() };
+        let habit = |id, name: &str| deskspace_core::config::Habit { id, name: name.into() };
+        let mut habits = Config { habits: vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")], habit_weeks: 16, ..full.clone() };
+        habits.green_habits();
+        let day = now.date_naive();
+        data.done = (1..4).map(|id| (id, (0..120).filter(|d| (d * 7 + id * 3) % 5 < 3 + id % 2).map(|d| (day - chrono::Days::new(d as u64)).to_string()).collect())).collect();
         let m = Monitor {
             key: String::new(),
             name: String::new(),
@@ -499,6 +671,7 @@ mod tests {
                 (&none, K::Weather),
                 (&none, K::Vitals),
             ],
+            vec![(&habits, K::Progress), (&habits, K::Habits), (&none, K::Habits)],
         ];
         let (w, h) = (2 * columns.len() * 540, 1560);
         let shade = |i| if i % w < w / 2 { [235, 225, 170, 255] } else { [30, 18, 12, 255] };

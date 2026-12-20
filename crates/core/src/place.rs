@@ -34,8 +34,74 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
         }
         WidgetKind::Countdown => (300.0, 92.0),
         WidgetKind::World => (300.0, 12.0 + 40.0 * config.world.len().clamp(1, 6) as f32),
+        WidgetKind::Progress => (300.0, 100.0),
+        WidgetKind::Habits => habits_size(config),
         WidgetKind::Goodnight => (52.0, 52.0),
     }
+}
+
+/// Of a square of the habit tracker with the space after it, and where they start.
+pub const CELL: f32 = 14.0;
+pub const GRID_X: f32 = 44.0;
+pub const GRID_Y: f32 = 48.0;
+/// Where the habits' names start, and the height of each.
+pub const HABITS_Y: f32 = 156.0;
+pub const HABIT_ROW: f32 = 26.0;
+
+/// How many habits go side by side.
+pub fn habit_columns(config: &Config) -> usize {
+    ((habits_size(config).0 - 36.0) / 220.0).max(1.0) as usize
+}
+
+pub fn habits_size(config: &Config) -> (f32, f32) {
+    if config.habits.is_empty() {
+        return (300.0, 52.0);
+    }
+    let weeks = config.habit_weeks.clamp(13, 53) as f32;
+    let w = (GRID_X + CELL * weeks + 15.0).max(300.0);
+    let n = config.habits.len();
+    let across = ((w - 36.0) / 220.0).max(1.0) as usize;
+    (w, HABITS_Y + HABIT_ROW * n.div_ceil(across) as f32 + 8.0)
+}
+
+/// Turns on the widgets for getting things done and lays them out on one screen: time and what is left of it on the
+/// left, habits in the middle, the month and the agenda on the right. Others on that screen find room around them.
+pub fn dashboard(config: &mut Config, m: &Monitor) {
+    use WidgetKind::*;
+    let (wide, high) = (m.px.w as f32 / m.scale, m.px.h as f32 / m.scale);
+    let room = wide - 2.0 * EDGE - 2.0 * (300.0 + GAP);
+    config.habit_weeks = (((room - GRID_X - 15.0) / CELL) as u32).clamp(13, 53);
+    let middle = room >= 300.0;
+    if config.habits.is_empty() {
+        let habit = |id, name: &str| crate::config::Habit { id, name: name.into() };
+        config.habits = vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")];
+    }
+    let right = if middle { vec![Month, Calendar] } else { vec![Month, Calendar, Habits] };
+    let columns = [(EDGE, vec![Clock, Date, Progress, Note]), (wide - EDGE - 300.0, right)];
+    let mut put: Vec<(WidgetKind, f32, f32)> = vec![];
+    for (x, kinds) in columns {
+        let mut y = EDGE;
+        for kind in kinds {
+            config.widgets.insert(kind, Some(m.key.clone()));
+            let (w, h) = full_size(config, kind, m);
+            // Narrower ones keep to the side of the screen they are on.
+            put.push((kind, if x > wide / 2.0 { wide - EDGE - w } else { x }, y));
+            y += h + GAP;
+        }
+    }
+    if middle {
+        let w = full_size(config, Habits, m).0;
+        put.push((Habits, (wide - w) / 2.0, EDGE));
+    }
+    let ours: Vec<WidgetKind> = put.iter().map(|p| p.0).collect();
+    config.places.retain(|kind, p| p.monitor != m.key || !config.widgets.contains_key(kind) || ours.contains(kind));
+    for (kind, x, y) in put {
+        config.widgets.insert(kind, Some(m.key.clone()));
+        config.sizes.remove(&kind);
+        let at = Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x: (x / wide) as f64, y: (y / high).min(0.95) as f64 };
+        config.places.insert(kind, at);
+    }
+    config.green_habits();
 }
 
 /// Pixels for each unit of `full_size`. The visualizer has a width and height of its own instead.
@@ -134,6 +200,37 @@ pub fn widgets(
 mod tests {
     use super::*;
     use crate::Rect;
+
+    #[test]
+    fn a_dashboard_fits_on_a_laptop_screen_without_overlaps() {
+        let m = Monitor {
+            key: "laptop".into(),
+            name: String::new(),
+            path: String::new(),
+            px: Px { x: 0, y: 0, w: 2560, h: 1600 },
+            mm: Rect::default(),
+            primary: true,
+            scale: 1.75,
+            angle: Default::default(),
+        };
+        for (wide, high, scale) in [(2560, 1600, 1.75), (1920, 1080, 1.5), (1080, 1920, 1.0)] {
+            let m = Monitor { px: Px { x: 0, y: 0, w: wide, h: high }, scale, ..m.clone() };
+            let mut c = Config::default();
+            c.places.insert(WidgetKind::Media, Position { assigned: None, monitor: "laptop".into(), x: 0.1, y: 0.1 });
+            dashboard(&mut c, &m);
+            assert!(!c.places.contains_key(&WidgetKind::Media), "makes room for its own");
+            assert!(c.looks.contains_key(&WidgetKind::Habits));
+            let all = widgets(&c, std::slice::from_ref(&m), |kind, m| full_size(&c, kind, m));
+            let all: Vec<_> = all.into_iter().filter(|a| a.0 != WidgetKind::Visualizer).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!(a.2.x >= 0 && a.2.right() <= m.px.w && a.2.bottom() <= m.px.h, "{wide} {a:?}");
+                for b in &all[i + 1..] {
+                    let (p, q) = (a.2, b.2);
+                    assert!(p.right() <= q.x || q.right() <= p.x || p.bottom() <= q.y || q.bottom() <= p.y, "{wide} {a:?} {b:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn text_goes_to_the_side_the_widget_is_on_unless_chosen() {

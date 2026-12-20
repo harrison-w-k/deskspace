@@ -42,6 +42,7 @@ impl Settings {
                     let kind = match self.config.wallpaper {
                         _ if taking => format!("A new one every {} minutes", turns.minutes),
                         Wallpaper::Windows => "DeskSpace leaves it alone".into(),
+                        Wallpaper::Black => "Pure black, with the widgets still on".into(),
                         Wallpaper::Image { .. } => "Picture".into(),
                         Wallpaper::Video { .. } => "Video".into(),
                         Wallpaper::Effect { .. } => "Built-in effect".into(),
@@ -97,7 +98,10 @@ impl Settings {
         });
         let wanted = self.search.trim().to_lowercase();
         let matches = |name: &str| wanted.is_empty() || name.to_lowercase().contains(&wanted);
-        let effects: Vec<_> = EFFECTS.iter().filter(|e| matches(e)).map(|e| Wallpaper::Effect { name: e.to_string() }).collect();
+        let mut effects: Vec<_> = EFFECTS.iter().filter(|e| matches(e)).map(|e| Wallpaper::Effect { name: e.to_string() }).collect();
+        if matches("Plain black") {
+            effects.push(Wallpaper::Black);
+        }
         let mine: Vec<_> = self.mine.iter().filter(|w| matches(&self.wallpaper_name(w))).cloned().collect();
         let workshop: Vec<_> = self.workshop.iter().filter(|f| matches(&f.title)).map(|f| f.wallpaper.clone()).collect();
         if effects.is_empty() && mine.is_empty() && workshop.is_empty() {
@@ -147,9 +151,9 @@ impl Settings {
         let taking = turns.on && !turns.wallpapers.is_empty();
         let now: Vec<&Wallpaper> = if taking { turns.wallpapers.iter().collect() } else { vec![&self.config.wallpaper] };
         let effects: Vec<String> = now.iter().filter_map(|w| if let Wallpaper::Effect { name } = w { Some(name.clone()) } else { None }).collect();
-        let framed = now.iter().any(|w| !matches!(w, Wallpaper::Windows | Wallpaper::Effect { .. }));
+        let framed = now.iter().any(|w| !matches!(w, Wallpaper::Windows | Wallpaper::Black | Wallpaper::Effect { .. }));
         let scene = now.iter().any(|w| matches!(w, Wallpaper::Scene { .. }));
-        let moving = now.iter().any(|w| !matches!(w, Wallpaper::Windows | Wallpaper::Image { .. }))
+        let moving = now.iter().any(|w| !matches!(w, Wallpaper::Windows | Wallpaper::Black | Wallpaper::Image { .. }))
             || (now.iter().any(|w| matches!(w, Wallpaper::Image { .. })) && self.config.follow != Follow::Nothing);
         let ours = now.iter().any(|w| **w != Wallpaper::Windows);
         if !effects.is_empty() {

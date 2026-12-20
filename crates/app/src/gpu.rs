@@ -138,7 +138,7 @@ impl Gpu {
 
     pub fn open(&self, config: &Config, mons: &[Monitor]) -> Result<Source> {
         match &config.wallpaper {
-            Wallpaper::Windows => Err(E_FAIL.into()),
+            Wallpaper::Windows | Wallpaper::Black => Err(E_FAIL.into()),
             Wallpaper::Image { path } => {
                 let (view, size) = self.load_image(path)?;
                 // "photo.jpg" with "photo.depth.png" beside it.

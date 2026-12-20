@@ -1,7 +1,7 @@
 //! Widgets with made-up contents, so that a look can be seen before it is used.
 
 use super::{data::*, *};
-use chrono::{Duration, NaiveTime};
+use chrono::{Duration, NaiveDate, NaiveTime};
 use deskspace_core::config::{City, Countdown, WorldClock};
 
 /// Music at one of its moments.
@@ -56,6 +56,13 @@ pub fn sample(now: DateTime<Local>) -> Data {
     }
 }
 
+/// Days on which the habits were done: most, in streaks, with a gap now and then.
+fn made_up(config: &Config, today: NaiveDate) -> deskspace_core::config::Done {
+    let days = |id: i64| (0..380u64).filter(move |&d| (d * 7919 + id.unsigned_abs() % 97 * 31 + d / 9 * 17) % 10 < 7);
+    let date = move |d| (today - chrono::Days::new(d)).to_string();
+    config.habits.iter().map(|h| (h.id, days(h.id).map(date).collect())).collect()
+}
+
 /// What has not been set up yet is made up too.
 fn furnished(config: &Config, now: DateTime<Local>) -> Config {
     let mut c = config.clone();
@@ -79,6 +86,7 @@ pub fn preview(config: &Config, tone: u32, parts: &[(WidgetKind, [f32; 4])], sca
     let now = Local::now();
     let now = NaiveTime::from_hms_opt(10, 24, 36).and_then(|t| now.with_time(t).single()).unwrap_or(now);
     let (config, mut data) = (furnished(config, now), sample(now));
+    data.done = made_up(&config, now.date_naive());
     if !config.fahrenheit && let Some(Ok(w)) = &mut data.weather {
         let all = [&mut w.now, &mut w.high, &mut w.low].into_iter().chain(w.next.iter_mut().flat_map(|d| [&mut d.high, &mut d.low]));
         all.for_each(|t| *t = (*t - 32) * 5 / 9);

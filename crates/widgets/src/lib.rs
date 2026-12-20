@@ -10,10 +10,11 @@ use figure::Pixel;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use deskspace_core::{
     Config, Monitor, WidgetKind,
-    config::{Align, Card, Edge, Face, Ink, Phone, Style as Look, Weight},
+    config::{Align, Card, Done, Edge, Face, Finish, Ink, Phone, Style as Look, Weight},
     place::{self, full_size},
 };
 pub use example::preview;
+pub use extras::{Tap, habit_tap};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
@@ -55,6 +56,9 @@ pub struct Data {
     /// False when another program has the port.
     pub phone_listening: bool,
     pub vitals: Option<Vitals>,
+    pub done: Done,
+    /// The day of the habit tracker that was clicked, if not today.
+    pub habit_day: Option<NaiveDate>,
 }
 
 pub const COVER: f32 = 64.0;
@@ -169,6 +173,8 @@ pub struct Painter {
     ink: Cell<u32>,
     /// The same.
     align: Cell<Align>,
+    /// Goodnight is on, so nothing is made brighter.
+    night: Cell<bool>,
     tone: u32,
     look: Look,
     round_ends: ID2D1StrokeStyle,
@@ -303,6 +309,7 @@ impl Painter {
         }
         (look.opacity, look.corners) = (look.opacity.clamp(0.2, 1.0), look.corners.max(0.0));
         (look.border, look.spacing) = (look.border.clamp(0.0, 8.0), look.spacing.clamp(-0.05, 0.3));
+        (look.clear, look.outline) = (look.clear.clamp(0.0, 1.0), look.outline.clamp(1.0, 5.0));
         let name = |own: Option<&String>, usual: &str| HSTRING::from(own.map_or(usual, |f| f));
         let fonts = [
             name(look.font.as_ref(), "Segoe UI Variable Text"),
@@ -325,7 +332,7 @@ impl Painter {
             _ => ink,
         };
         let (inks, ink) = ([ink, on_card], Cell::new(ink));
-        Self { target, write, fonts, inks, ink, tone, look, round_ends, align: Cell::default(), canvas: RefCell::new(None) }
+        Self { target, write, fonts, inks, ink, tone, look, round_ends, align: Cell::default(), night: Cell::default(), canvas: RefCell::new(None) }
     }
 
     /// Paints a widget into its window.
@@ -372,6 +379,7 @@ impl Painter {
         show: impl FnOnce(HDC, (i32, i32), *const [u8; 4]),
     ) -> Result<()> {
         self.align.set(scene.align);
+        self.night.set(scene.goodnight);
         let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         // Blocky widgets are drawn small, then every pixel becomes a square.
         let block = if self.look.blocky { (scale.round() as i32).max(1) } else { 1 };
@@ -426,7 +434,16 @@ impl Painter {
                 _ => self.look.shadow * 0.4,
             };
             let size = (w_small as usize, h_small as usize);
-            self.underlay(drawn.pixels(), size, scale, (card, border), shade, strength);
+            let mask: Vec<u8> = drawn.pixels().iter().map(|p| p[3]).collect();
+            let lit = !scene.goodnight && !self.look.blocky;
+            let glassy = lit && self.look.finish == Finish::Glass;
+            if glassy {
+                // The album cover stays a picture.
+                let cover = (kind == WidgetKind::Media).then_some((12.0, 12.0, COVER, COVER));
+                self.glass(drawn.pixels(), size, scale, &mask, cover);
+            }
+            let outline = if !scene.goodnight && self.look.finish == Finish::Contrast { self.look.outline * scale } else { 0.0 };
+            self.underlay(drawn.pixels(), size, scale, (card, border), shade, strength, (&mask, glassy, outline));
         }
         if scene.loose {
             let (w, h, line) = (drawn.w, drawn.h, (2.0 * scale).round().max(1.0) as i32);
@@ -466,10 +483,11 @@ impl Painter {
         (card, border): (Card, f32),
         shade: u32,
         strength: f32,
+        (mask, glassy, outline): (&[u8], bool, f32),
     ) {
         // Two rounds of averaging nearby pixels, sideways and down, are close to a real blur.
-        let there = |i: usize| bits.get(i).map_or(0, |p| p[3] as u16 * 64);
-        let mut soft: Vec<u16> = (0..bits.len()).map(there).collect();
+        let there = |i: usize| mask.get(i).map_or(0, |&a| a as u16 * 64);
+        let mut soft: Vec<u16> = (0..mask.len()).map(there).collect();
         if self.look.blocky {
             // One square all around, and one more down to the right.
             for (i, to) in soft.iter_mut().enumerate() {
@@ -478,16 +496,10 @@ impl Painter {
             }
         } else {
             let reach = (if self.look.glow { 4.0 } else { 2.3 } * k).round().max(1.0) as usize;
-            let mut line = vec![0; w.max(h)];
-            for _ in 0..2 {
-                for y in 0..h {
-                    blur(&mut soft[y * w..], w, 1, reach, &mut line);
-                }
-                for x in 0..w {
-                    blur(&mut soft[x..], h, w, reach, &mut line);
-                }
-            }
+            soften(&mut soft, (w, h), reach);
         }
+        let far = if outline > 0.0 { distances(mask, (w, h)) } else { vec![] };
+        let around = if bright(self.ink.get()) >= 110.0 { 0x000000 } else { 0xFFFFFF };
         // Too faint to see counts as nothing, so that clicks there reach the desktop.
         let most = if shade == WHITE { 0.5 } else { 0.75 };
         let shadow: [f32; 256] = std::array::from_fn(|i| {
@@ -531,8 +543,13 @@ impl Painter {
                     }
                     out[3] += 255.0 * left;
                 };
+                if outline > 0.0 {
+                    under(around, (outline + 0.5 - far[y * w + x]).clamp(0.0, 1.0));
+                }
                 if strength > 0.0 && y >= down {
-                    under(shade, shadow[(soft[(y - down) * w + x] / 64) as usize]);
+                    // Not inside glass, which would look dirty.
+                    let outside = if glassy { 1.0 - mask[y * w + x] as f32 / 255.0 } else { 1.0 };
+                    under(shade, outside * shadow[(soft[(y - down) * w + x] / 64) as usize]);
                 }
                 if alpha > 0.0 || border > 0.0 {
                     // How deep inside the rounded box this pixel is.
@@ -548,6 +565,42 @@ impl Painter {
                     under(fill, inside * cover(depth));
                 }
                 *p = out.map(|c| (c + 0.5) as u8);
+            }
+        }
+    }
+
+    /// Turns what is drawn into glass: clear inside, solid at the edges, lit from the top left. Thin text is all edge,
+    /// so it stays readable.
+    fn glass(&self, bits: &mut [Pixel], (w, h): (usize, usize), k: f32, mask: &[u8], skip: Option<Box4>) {
+        let reach = (1.6 * k).round().max(1.0) as usize;
+        let mut soft: Vec<u16> = mask.iter().map(|&a| a as u16 * 64).collect();
+        soften(&mut soft, (w, h), reach);
+        let (full, steep) = (255.0 * 64.0, (2 * reach + 1) as f32 / 2.0);
+        let skip = skip.map(|(x, y, sw, sh)| [x, y, x + sw, y + sh].map(|v| (v * k) as usize));
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                if mask[i] == 0 || skip.is_some_and(|[l, t, r, b]| (l..r).contains(&x) && (t..b).contains(&y)) {
+                    continue;
+                }
+                let at = |x: usize, y: usize| soft[y.min(h - 1) * w + x.min(w - 1)] as f32;
+                let gx = (at(x + 1, y) - at(x.saturating_sub(1), y)) / full * steep;
+                let gy = (at(x, y + 1) - at(x, y.saturating_sub(1))) / full * steep;
+                let lit = (gx + gy) * std::f32::consts::FRAC_1_SQRT_2;
+                let spec = if lit > 0.0 { lit.min(1.0).powf(1.5) } else { 0.5 * (-lit).min(1.0).powi(3) };
+                let height = soft[i] as f32 / full;
+                let t = ((height - 0.6) / 0.35).clamp(0.0, 1.0);
+                let deep = t * t * (3.0 - 2.0 * t);
+                let body = 0.95 * (1.0 - deep) + deep * (1.0 - 0.85 * self.look.clear);
+                let cover = mask[i] as f32 / 255.0;
+                let alpha = (body + 0.5 * spec).min(1.0) * cover;
+                let p = &mut bits[i];
+                for c in 0..3 {
+                    let own = (p[c] as f32 / cover).min(255.0);
+                    let tinted = own * (0.8 + 0.2 * deep);
+                    p[c] = ((tinted + (255.0 - tinted) * spec.min(1.0)) * alpha + 0.5) as u8;
+                }
+                p[3] = (255.0 * alpha + 0.5) as u8;
             }
         }
     }
@@ -667,6 +720,8 @@ impl Painter {
             WidgetKind::Note => self.jotting(s, w)?,
             WidgetKind::Countdown => self.countdown(s, w)?,
             WidgetKind::World => self.world(s, w)?,
+            WidgetKind::Progress => self.progress(s, w)?,
+            WidgetKind::Habits => self.habits(s, w)?,
             WidgetKind::Visualizer | WidgetKind::Goodnight => {}
         }
         Ok(())
@@ -1007,6 +1062,11 @@ impl Painter {
     /// White stands for the colour of text. `underlay` adds the shadow.
     fn brush(&self, color: u32, alpha: f32) -> Result<ID2D1SolidColorBrush> {
         let color = if color == WHITE { self.ink.get() } else { color };
+        // Solid, except what is meant to be faint, which is only made easier to see.
+        let alpha = match self.look.finish {
+            Finish::Contrast if !self.night.get() => if alpha >= 0.5 { 1.0 } else { alpha.max(0.35) },
+            _ => alpha,
+        };
         unsafe { self.target.CreateSolidColorBrush(&rgb(color, alpha), None) }
     }
 
@@ -1144,6 +1204,51 @@ pub fn write_png(file: &Path, w: u32, h: u32, stride: u32, pixels: &[u8]) -> Res
         frame.Commit()?;
         encoder.Commit()
     }
+}
+
+/// Two rounds of averaging nearby values, sideways and down, which is close to a real blur.
+fn soften(values: &mut [u16], (w, h): (usize, usize), reach: usize) {
+    let mut line = vec![0; w.max(h)];
+    for _ in 0..2 {
+        for y in 0..h {
+            blur(&mut values[y * w..], w, 1, reach, &mut line);
+        }
+        for x in 0..w {
+            blur(&mut values[x..], h, w, reach, &mut line);
+        }
+    }
+}
+
+/// How far each pixel is from what is drawn, in pixels, counting partly covered ones as nearer.
+fn distances(mask: &[u8], (w, h): (usize, usize)) -> Vec<f32> {
+    let mut d: Vec<f32> = mask.iter().map(|&a| if a > 40 { 1.0 - a as f32 / 255.0 } else { 1e6 }).collect();
+    let (straight, slant) = (1.0, std::f32::consts::SQRT_2);
+    // Down and to the right, then back up, each pixel taking the best of the neighbours already passed.
+    for y in 0..h {
+        for x in 0..w {
+            let mut best = d[y * w + x];
+            if x > 0 { best = best.min(d[y * w + x - 1] + straight) }
+            if y > 0 {
+                best = best.min(d[(y - 1) * w + x] + straight);
+                if x > 0 { best = best.min(d[(y - 1) * w + x - 1] + slant) }
+                if x + 1 < w { best = best.min(d[(y - 1) * w + x + 1] + slant) }
+            }
+            d[y * w + x] = best;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let mut best = d[y * w + x];
+            if x + 1 < w { best = best.min(d[y * w + x + 1] + straight) }
+            if y + 1 < h {
+                best = best.min(d[(y + 1) * w + x] + straight);
+                if x + 1 < w { best = best.min(d[(y + 1) * w + x + 1] + slant) }
+                if x > 0 { best = best.min(d[(y + 1) * w + x - 1] + slant) }
+            }
+            d[y * w + x] = best;
+        }
+    }
+    d
 }
 
 /// Replaces `n` values, `step` apart, with the average of those up to `reach` away. `line` is room to work in.
@@ -1306,6 +1411,28 @@ mod tests {
         values[8] = 900; // the middle of nine, two apart
         blur(&mut values, 9, 2, 1, &mut line);
         assert_eq!(values[4..13], [0, 0, 299, 0, 299, 0, 299, 0, 0]);
+    }
+
+    #[test]
+    fn outlines_keep_their_distance() {
+        let mut mask = [0u8; 7 * 5];
+        mask[2 * 7 + 3] = 255;
+        let d = distances(&mask, (7, 5));
+        assert_eq!((d[2 * 7 + 3], d[2 * 7 + 5], d[0 * 7 + 3]), (0.0, 2.0, 2.0));
+        assert!((d[3 * 7 + 4] - std::f32::consts::SQRT_2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn glass_is_clear_inside_and_solid_at_the_edges() {
+        let look = Look { finish: Finish::Glass, ..Default::default() };
+        let p = Painter::new(&look, 0x60CDFF).unwrap();
+        let (w, h) = (40, 40);
+        let mask: Vec<u8> = (0..w * h).map(|i| if (5..35).contains(&(i % w)) && (5..35).contains(&(i / w)) { 255 } else { 0 }).collect();
+        let mut bits: Vec<Pixel> = mask.iter().map(|&a| [a; 4]).collect();
+        p.glass(&mut bits, (w, h), 1.0, &mask, None);
+        let (middle, edge, lit, away) = (bits[20 * w + 20], bits[20 * w + 35 - 1], bits[6 * w + 6], bits[33 * w + 33]);
+        assert!(middle[3] < 140 && edge[3] > 200, "{middle:?} {edge:?}");
+        assert!(lit[0] >= away[0] && bits[0] == [0; 4], "{lit:?} {away:?}");
     }
 
     #[test]

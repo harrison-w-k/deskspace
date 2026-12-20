@@ -131,6 +131,8 @@ struct Settings {
     theme_name: String,
     /// Read when a page first needs them.
     fonts: Option<Vec<String>>,
+    /// What the widgets were before the dashboard, to put back.
+    before_dashboard: Option<Config>,
     /// Only in the mode that takes pictures of the pages. Nothing is saved or posted then.
     shot: Option<shot::Shot>,
 }
@@ -228,6 +230,7 @@ impl Settings {
             calendar_note: None,
             theme_name: String::new(),
             fonts: None,
+            before_dashboard: None,
             shot: None,
             config,
         };
@@ -325,6 +328,7 @@ impl Settings {
         }
         match w {
             Wallpaper::Windows => "Windows' own wallpaper".into(),
+            Wallpaper::Black => "Plain black".into(),
             Wallpaper::Image { path } | Wallpaper::Video { path } => {
                 path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
             }
@@ -339,6 +343,7 @@ impl Settings {
         let preview = || self.workshop.iter().find(|f| f.wallpaper == *w).and_then(|f| f.preview.clone());
         let file = match w {
             Wallpaper::Windows => return (None, plain),
+            Wallpaper::Black => return (None, [[0; 3]; 3]),
             Wallpaper::Effect { name } => {
                 let colors = look.colors.unwrap_or(looks::own_colors(name));
                 let Some(bytes) = looks::picture(name) else { return (None, colors) };
@@ -420,6 +425,8 @@ impl Settings {
             note: c.note.clone(),
             countdown: c.countdown.clone(),
             world: c.world.clone(),
+            habits: c.habits.clone(),
+            habit_weeks: c.habit_weeks,
             ..Default::default()
         };
         Sample { parts, scale, config, tone: self.tone(style.tone) }

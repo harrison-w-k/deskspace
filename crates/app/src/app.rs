@@ -219,7 +219,7 @@ pub fn run() -> Result<()> {
         let app = App {
             hwnd,
             config: Config::load(),
-            data: Data { phone: state.phone, ..Default::default() },
+            data: Data { phone: state.phone, done: deskspace_core::config::load_done(), ..Default::default() },
             goodnight: state.goodnight,
             state,
             mons: vec![],
@@ -354,7 +354,7 @@ impl App {
     fn animated(&self) -> bool {
         let follows = self.config.follow != Follow::Nothing;
         match self.config.wallpaper {
-            Wallpaper::Windows => false,
+            Wallpaper::Windows | Wallpaper::Black => false,
             Wallpaper::Image { .. } => follows,
             Wallpaper::Effect { .. } => follows || effect_look(&self.config).speed > 0.0,
             Wallpaper::Video { .. } | Wallpaper::Scene { .. } => true,
@@ -1008,8 +1008,8 @@ impl App {
         let today = Local::now().date_naive();
         let new_day = std::mem::replace(&mut self.day, today) != today;
         self.paint(|k| match k {
-            Clock | Calendar | Claude | Phone | World => true,
-            Date | Month | Countdown => new_day,
+            Clock | Calendar | Claude | Phone | World | Progress => true,
+            Date | Month | Countdown | Habits => new_day,
             _ => false,
         });
         self.refresh();
@@ -1104,8 +1104,31 @@ impl App {
                 }
             }
             kind if widgets::unset(&self.config, kind) => open_settings(),
+            WidgetKind::Habits => self.tap_habits(x, y),
             _ => {}
         }
+    }
+
+    /// A day picks it, so its habits can be ticked after all; a habit is ticked or unticked for the picked day.
+    fn tap_habits(&mut self, x: f32, y: f32) {
+        let today = Local::now().date_naive();
+        match widgets::habit_tap(&self.config, today, x, y) {
+            Some(widgets::Tap::Day(day)) => {
+                let same = self.data.habit_day == Some(day) || (self.data.habit_day.is_none() && day == today);
+                self.data.habit_day = (!same && day != today).then_some(day);
+            }
+            Some(widgets::Tap::Habit(id)) => {
+                let day = self.data.habit_day.unwrap_or(today).to_string();
+                let days = self.data.done.entry(id).or_default();
+                if !days.remove(&day) {
+                    days.insert(day);
+                }
+                let _ = deskspace_core::config::save_done(&self.data.done);
+            }
+            None => return,
+        }
+        self.paint(|k| k == WidgetKind::Habits);
+        self.refresh();
     }
 
     // Tray
@@ -1178,7 +1201,7 @@ fn runs(process: u32) -> bool {
 fn usable(w: &Wallpaper) -> bool {
     match w {
         Wallpaper::Image { path } | Wallpaper::Video { path } | Wallpaper::Scene { path } => path.exists(),
-        Wallpaper::Windows | Wallpaper::Effect { .. } => true,
+        Wallpaper::Windows | Wallpaper::Black | Wallpaper::Effect { .. } => true,
     }
 }
 

@@ -1,7 +1,7 @@
 //! The controls that change how widgets look: for all of them on the Style page, or for one on the Widgets page.
 
 use crate::{Settings, pictures::Art, ui};
-use deskspace_core::config::{Align, Card, Edge, Ink, Style, Tone, Weight};
+use deskspace_core::config::{Align, Card, Edge, Finish, Ink, Style, Tone, Weight};
 use eframe::egui::{
     self, Align2, Color32, Id, Key, Popup, PopupCloseBehavior, Rect, Role, ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo,
     pos2, vec2,
@@ -121,6 +121,15 @@ impl Settings {
             ui::choose(ui, &mut s.weight, &[(Weight::Light, "Light"), (Weight::Mixed, "Mixed"), (Weight::Bold, "Bold")])
         });
         ink(ui, s);
+        let finishes = [(Finish::Plain, "Plain"), (Finish::Glass, "Liquid glass"), (Finish::Contrast, "High contrast")];
+        ui::row(ui, "Finish", "Glass is clear inside with light on its edges; high contrast is solid with an outline", |ui| {
+            ui::choose(ui, &mut s.finish, &finishes)
+        });
+        match s.finish {
+            Finish::Glass => drop(ui::row(ui, "Clearness", "", |ui| ui::percent(ui, &mut s.clear, 0.0..=100.0))),
+            Finish::Contrast => drop(ui::row(ui, "Outline", "", |ui| ui::slide32(ui, &mut s.outline, 1.0..=5.0, 0.5, " px"))),
+            Finish::Plain => {}
+        }
         ui::row(ui, "Italic", "", |ui| ui::toggle(ui, &mut s.italic, "Italic"));
         ui::row(ui, "Capitals", "", |ui| ui::toggle(ui, &mut s.capitals, "Capitals"));
         ui::row(ui, "Space between letters", "", |ui| ui::percent(ui, &mut s.spacing, -5.0..=30.0));

@@ -84,6 +84,8 @@ pub enum WidgetKind {
     Claude,
     Vitals,
     Phone,
+    /// Sleep, steps and heart from Apple Health, sent by the iPhone.
+    Health,
     Calendar,
     Month,
     Note,
@@ -96,7 +98,7 @@ pub enum WidgetKind {
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 16] = [
+    pub const ALL: [WidgetKind; 17] = [
         Self::Clock,
         Self::Date,
         Self::Media,
@@ -105,6 +107,7 @@ impl WidgetKind {
         Self::Claude,
         Self::Vitals,
         Self::Phone,
+        Self::Health,
         Self::Calendar,
         Self::Month,
         Self::Note,
@@ -125,6 +128,7 @@ impl WidgetKind {
             Self::Claude => "Claude usage",
             Self::Vitals => "System vitals",
             Self::Phone => "iPhone battery",
+            Self::Health => "Health",
             Self::Calendar => "Google Calendar",
             Self::Month => "Month",
             Self::Note => "Note",
@@ -686,6 +690,21 @@ pub struct Phone {
     pub at: i64,
 }
 
+/// The last numbers from Apple Health the phone sent. Each is missing if the phone left it out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Health {
+    /// Hours asleep last night.
+    pub sleep: Option<f32>,
+    pub steps: Option<u32>,
+    /// Resting heart rate, beats a minute.
+    pub rest: Option<u32>,
+    /// Heart rate variability, milliseconds.
+    pub hrv: Option<u32>,
+    /// When, in seconds since 1970.
+    pub at: i64,
+}
+
 /// Written only by the background app.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -696,6 +715,7 @@ pub struct State {
     pub still_of: String,
     /// Kept, because the phone may not report again for hours after a restart.
     pub phone: Option<Phone>,
+    pub health: Option<Health>,
     /// The wallpaper whose turn it is.
     pub turn: Option<Wallpaper>,
     /// Since when, in seconds since 1970.

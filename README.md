@@ -48,6 +48,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   rest), date, weather with a
   forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
   the month and the year is done.
+- **Health** shows last night's sleep, today's steps, resting heart rate and HRV from Apple Health, sent by a
+  Shortcut on the iPhone to the same address as the battery (see the widget's settings for the steps). Bevel has no
+  API, so its own scores can't be shown.
 - **Habit tracker**: this year's days as squares, as on GitHub, in the Windows accent color, fuller the more habits
   were done. Click a habit on the desktop to tick it for today, or a square first to tick an earlier day. Kept in
   `habits.md`, a table you can read.

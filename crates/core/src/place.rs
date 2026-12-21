@@ -26,6 +26,7 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
         WidgetKind::Claude => (300.0, 124.0),
         WidgetKind::Vitals => (300.0, 13.0 + 37.0 * config.vitals.len().max(1) as f32),
         WidgetKind::Phone => (300.0, 70.0),
+        WidgetKind::Health => (300.0, 96.0),
         WidgetKind::Calendar => (300.0, 240.0),
         WidgetKind::Month => (260.0, 236.0),
         WidgetKind::Note => {

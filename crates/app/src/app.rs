@@ -10,7 +10,7 @@ use crate::{
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
     Config, MAIN_CLASS, Monitor, State, Rect as Area, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
-    config::{Align, Face, Follow, Phone, Position, Style, Tone},
+    config::{Align, Face, Follow, Health, Phone, Position, Style, Tone},
     layout::{Px, Zone},
     light::{Glow, Light, Lighting},
     place, placed_monitors, secret, snap,
@@ -83,7 +83,7 @@ enum News {
     Calendar(std::result::Result<calendar::Agenda, String>),
     Claude(std::result::Result<Limits, String>),
     Media(Option<media::Media>),
-    Phone(u8),
+    Phone(phone::Report),
     Vitals(vitals::Vitals),
     /// The picture on the main monitor and its most striking colour.
     Tone(String, Option<u32>),
@@ -219,7 +219,7 @@ pub fn run() -> Result<()> {
         let app = App {
             hwnd,
             config: Config::load(),
-            data: Data { phone: state.phone, done: deskspace_core::config::load_done(), ..Default::default() },
+            data: Data { phone: state.phone, health: state.health, done: deskspace_core::config::load_done(), ..Default::default() },
             goodnight: state.goodnight,
             state,
             mons: vec![],
@@ -658,14 +658,15 @@ impl App {
 
     /// Opens the port only while the widget is shown and set up.
     fn listen_for_phone(&mut self) {
-        let key = self.config.phone.clone().filter(|_| self.config.widgets.contains_key(&WidgetKind::Phone));
+        let shown = [WidgetKind::Phone, WidgetKind::Health].iter().any(|k| self.config.widgets.contains_key(k));
+        let key = self.config.phone.clone().filter(|_| shown);
         if self.phone.as_ref().map(|l| &l.key) == key.as_ref() {
             return;
         }
         self.phone = None; // frees the port first
         if let Some(key) = key {
             let post = self.post();
-            self.phone = phone::Listener::start(key, move |level| post.news(News::Phone(level))).ok();
+            self.phone = phone::Listener::start(key, move |report| post.news(News::Phone(report))).ok();
         }
         self.data.phone_listening = self.phone.is_some();
     }
@@ -960,11 +961,21 @@ impl App {
                 self.data.media = m;
                 WidgetKind::Media
             }
-            News::Phone(level) => {
-                self.data.phone = Some(Phone { level, at: Local::now().timestamp() });
-                self.state.phone = self.data.phone;
+            News::Phone(report) => {
+                let at = Local::now().timestamp();
+                let kind = match report {
+                    phone::Report::Battery(level) => {
+                        self.data.phone = Some(Phone { level, at });
+                        WidgetKind::Phone
+                    }
+                    phone::Report::Health(h) => {
+                        self.data.health = Some(Health { at, ..h });
+                        WidgetKind::Health
+                    }
+                };
+                (self.state.phone, self.state.health) = (self.data.phone, self.data.health);
                 let _ = self.state.save();
-                WidgetKind::Phone
+                kind
             }
             News::Vitals(v) => {
                 self.data.vitals = Some(v);
@@ -1008,7 +1019,7 @@ impl App {
         let today = Local::now().date_naive();
         let new_day = std::mem::replace(&mut self.day, today) != today;
         self.paint(|k| match k {
-            Clock | Calendar | Claude | Phone | World | Progress => true,
+            Clock | Calendar | Claude | Phone | Health | World | Progress => true,
             Date | Month | Countdown | Habits => new_day,
             _ => false,
         });

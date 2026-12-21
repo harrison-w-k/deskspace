@@ -10,7 +10,7 @@ use figure::Pixel;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use deskspace_core::{
     Config, Monitor, WidgetKind,
-    config::{Align, Card, Done, Edge, Face, Finish, Ink, Phone, Style as Look, Weight},
+    config::{Align, Card, Done, Edge, Face, Finish, Health, Ink, Phone, Style as Look, Weight},
     place::{self, full_size},
 };
 pub use example::preview;
@@ -53,6 +53,7 @@ pub struct Data {
     pub bars: Bars,
     pub media: Option<Media>,
     pub phone: Option<Phone>,
+    pub health: Option<Health>,
     /// False when another program has the port.
     pub phone_listening: bool,
     pub vitals: Option<Vitals>,
@@ -83,6 +84,7 @@ pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32
         WidgetKind::Weather if !matches!(data.weather, Some(Ok(_))) => 52.0,
         WidgetKind::Vitals if data.vitals.is_none() => 52.0,
         WidgetKind::Phone if data.phone.is_none() => 52.0,
+        WidgetKind::Health if data.health.is_none() => 52.0,
         WidgetKind::Calendar => match &data.calendar {
             Some(Ok(events)) if !events.is_empty() => 20.0 + 44.0 * events.len().min(5) as f32,
             _ => 52.0,
@@ -97,7 +99,7 @@ pub fn unset(config: &Config, kind: WidgetKind) -> bool {
     match kind {
         WidgetKind::Weather => config.city.is_none(),
         WidgetKind::Calendar => config.calendar.is_none(),
-        WidgetKind::Phone => config.phone.is_none(),
+        WidgetKind::Phone | WidgetKind::Health => config.phone.is_none(),
         _ => extras::unset(config, kind),
     }
 }
@@ -688,6 +690,22 @@ impl Painter {
                 None if s.config.phone.is_none() => self.note("iPhone", "Set it up in DeskSpace", w)?,
                 None if !s.data.phone_listening => self.note("iPhone", PORT_TAKEN, w)?,
                 None => self.note("iPhone", "Waiting for its Shortcut", w)?,
+            },
+            WidgetKind::Health => match s.data.health {
+                Some(h) => {
+                    let told = if s.config.phone.is_none() {
+                        "Set it up again in DeskSpace".into()
+                    } else if !s.data.phone_listening {
+                        PORT_TAKEN.into()
+                    } else {
+                        ago(s.now.timestamp() - h.at)
+                    };
+                    self.pair(("Health", 14.0, 0.95), (&told, 12.0, 0.76), 10.0, 20.0, w)?;
+                    self.health(&h, w)?;
+                }
+                None if s.config.phone.is_none() => self.note("Health", "Set it up in DeskSpace", w)?,
+                None if !s.data.phone_listening => self.note("Health", PORT_TAKEN, w)?,
+                None => self.note("Health", "Waiting for its Shortcut", w)?,
             },
             WidgetKind::Calendar => match (&s.config.calendar, &s.data.calendar) {
                 (None, _) => self.note("Calendar", "Add it in DeskSpace", w)?,

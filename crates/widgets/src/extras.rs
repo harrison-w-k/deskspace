@@ -459,6 +459,21 @@ impl Painter {
         Ok(())
     }
 
+    /// What the phone sent, side by side: a number with what it is under it.
+    pub(super) fn health(&self, h: &deskspace_core::config::Health, w: f32) -> Result<()> {
+        let sleep = h.sleep.map(|s| ((s * 60.0).round() as u32, "asleep")).map(|(m, n)| (format!("{}h {:02}m", m / 60, m % 60), n));
+        let steps = h.steps.map(|n| (thousands(n), "steps"));
+        let parts: Vec<_> =
+            [sleep, steps, h.rest.map(|n| (n.to_string(), "resting bpm")), h.hrv.map(|n| (n.to_string(), "HRV ms"))].into_iter().flatten().collect();
+        let wide = (w - 24.0) / parts.len().max(1) as f32;
+        for (i, (value, name)) in parts.iter().enumerate() {
+            let at = |y: f32, h: f32| (12.0 + wide * i as f32, y, wide, h);
+            self.text(value, at(38.0, 28.0), 20.0, WHITE, 0.95, Style::Center)?;
+            self.text(name, at(66.0, 18.0), 12.0, WHITE, 0.74, Style::Center)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn forecast(&self, days: &[data::Day], w: f32) -> Result<()> {
         let wide = (w - 24.0) / 4.0;
         for (i, d) in days.iter().take(4).enumerate() {
@@ -470,6 +485,19 @@ impl Painter {
         }
         Ok(())
     }
+}
+
+/// "8,123"
+fn thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Both in the unit that suits the larger one: "↓ 12  ↑ 0.4 MB/s"
@@ -539,6 +567,12 @@ mod tests {
         assert_eq!(left(at(12, 20, 0), day(1, 1), next_year), (3, 12));
         assert_eq!(left(at(12, 31, 23), day(12, 1), next_year), (1, 1));
         assert_eq!(left(at(1, 1, 0), day(1, 1), next_year), (100, 365));
+    }
+
+    #[test]
+    fn big_numbers_get_commas() {
+        let all: Vec<_> = [0, 999, 1000, 8123, 123_456, 1_000_000].map(thousands).into();
+        assert_eq!(all, ["0", "999", "1,000", "8,123", "123,456", "1,000,000"]);
     }
 
     #[test]
@@ -653,6 +687,9 @@ mod tests {
         let none = Config { vitals: Default::default(), ..Default::default() };
         let habit = |id, name: &str| deskspace_core::config::Habit { id, name: name.into() };
         let habits = Config { habits: vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")], ..full.clone() };
+        let phoned = Config { phone: Some("k3y".into()), ..full.clone() };
+        data.phone_listening = true;
+        data.health = Some(deskspace_core::config::Health { sleep: Some(7.4), steps: Some(8123), rest: Some(54), hrv: Some(62), at: now.timestamp() - 1800 });
         let day = now.date_naive();
         data.done = (1..4).map(|id| (id, (0..120).filter(|d| (d * 7 + id * 3) % 5 < 3 + id % 2).map(|d| (day - chrono::Days::new(d as u64)).to_string()).collect())).collect();
         let m = Monitor {
@@ -678,7 +715,7 @@ mod tests {
                 (&none, K::Weather),
                 (&none, K::Vitals),
             ],
-            vec![(&habits, K::Progress), (&none, K::Habits), (&habits, K::Habits)],
+            vec![(&habits, K::Progress), (&phoned, K::Health), (&none, K::Habits), (&habits, K::Habits)],
         ];
         // The habit tracker is wider than a column, so each half has room for it at its right.
         let (w, h) = (2 * columns.len() * 540 + 1600, 1560);

@@ -40,6 +40,7 @@ pub fn sample(now: DateTime<Local>) -> Data {
         ])),
         busy: [3, 8, 10, 17, 21, 23].iter().filter_map(|&d| chrono::Datelike::with_day(&now.date_naive(), d)).collect(),
         phone: Some(Phone { level: 76, at: now.timestamp() - 300 }),
+        health: Some(deskspace_core::config::Health { sleep: Some(7.4), steps: Some(8123), rest: Some(54), hrv: Some(62), at: now.timestamp() - 1800 }),
         phone_listening: true,
         vitals: Some(Vitals {
             cpu: 23,

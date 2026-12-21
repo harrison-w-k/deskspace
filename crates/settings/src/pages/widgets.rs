@@ -39,6 +39,7 @@ fn icon(kind: WidgetKind) -> &'static str {
         WidgetKind::Claude => "\u{E9D2}",
         WidgetKind::Vitals => "\u{E950}",
         WidgetKind::Phone => "\u{E8EA}",
+        WidgetKind::Health => "\u{E95E}",
         WidgetKind::Calendar => "\u{E787}",
         WidgetKind::Month => "\u{E8C0}",
         WidgetKind::Note => "\u{E70B}",
@@ -253,7 +254,8 @@ impl Settings {
             WidgetKind::Claude => {
                 ui::quiet(ui, "Your plan's limits and when they reset. Needs Claude Code, installed and signed in.");
             }
-            WidgetKind::Phone => self.phone(ui),
+            WidgetKind::Phone => self.phone(ui, false),
+            WidgetKind::Health => self.phone(ui, true),
             WidgetKind::Calendar => self.calendar(ui),
             WidgetKind::Note => {
                 let text = TextEdit::multiline(&mut self.config.note).hint_text("Something to remember").desired_rows(4);
@@ -472,9 +474,18 @@ impl Settings {
         );
     }
 
-    fn phone(&mut self, ui: &mut Ui) {
+    /// The battery and health widgets share the phone's key and addresses.
+    fn phone(&mut self, ui: &mut Ui, health: bool) {
         let Some(key) = &self.config.phone else {
-            ui::quiet(ui, "Your iPhone tells DeskSpace its battery level over your Wi-Fi, with a Shortcut you make once.");
+            ui::quiet(
+                ui,
+                if health {
+                    "Your iPhone sends last night's sleep, today's steps, resting heart rate and HRV from Apple Health \
+                     over your Wi-Fi, with a Shortcut you make once. Bevel's own scores stay inside Bevel."
+                } else {
+                    "Your iPhone tells DeskSpace its battery level over your Wi-Fi, with a Shortcut you make once."
+                },
+            );
             if ui::main_button(ui, "Set it up").clicked() {
                 self.config.phone = secret::new_key();
             }
@@ -485,7 +496,8 @@ impl Settings {
         let anywhere = tailscale.is_some();
         for (label, host) in [("Over Tailscale", tailscale), ("Same Wi-Fi", Some(name)), ("Same Wi-Fi, by number", network)] {
             let Some(host) = host else { continue };
-            let address = format!("http://{host}:{PHONE_PORT}/{key}/");
+            let end = if health { "health?sleep=&steps=&rest=&hrv=" } else { "" };
+            let address = format!("http://{host}:{PHONE_PORT}/{key}/{end}");
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 100.0).max(100.0));
@@ -498,13 +510,35 @@ impl Settings {
                 }
             });
         }
-        ui::quiet(
-            ui,
-            "On the iPhone: Shortcuts, Automation, +, then Charger or Battery Level, with Run Immediately. Add the \
-             actions Get Battery Level and Get Contents of URL. The URL is one of these addresses with the \
-             Battery Level variable right after the last slash. Windows may ask whether DeskSpace can use the \
-             network: allow it.",
-        );
+        if health {
+            ui::quiet(
+                ui,
+                "On the iPhone: Shortcuts, Automation, +, Time of Day (the morning, say), with Run Immediately; add \
+                 another for App, Bevel, Is Closed if you like. Actions, one Find Health Samples for each number:",
+            );
+            for step in [
+                "Sleep: Type Sleep Analysis, Value is Asleep, Start Date in the last 1 day. Then Get Details of Health \
+                 Samples, Duration, and Calculate Statistics, Sum.",
+                "Steps: Type Steps, Start Date is today. Then Calculate Statistics, Sum.",
+                "Resting heart rate and HRV: Type Resting Heart Rate, or Heart Rate Variability, sorted by Start Date, \
+                 latest first, Limit 1.",
+            ] {
+                ui::quiet(ui, &format!("•  {step}"));
+            }
+            ui::quiet(
+                ui,
+                "Last, Get Contents of URL with one of these addresses, each result right after its = sign. Leave out \
+                 any you don't want. Windows may ask whether DeskSpace can use the network: allow it.",
+            );
+        } else {
+            ui::quiet(
+                ui,
+                "On the iPhone: Shortcuts, Automation, +, then Charger or Battery Level, with Run Immediately. Add the \
+                 actions Get Battery Level and Get Contents of URL. The URL is one of these addresses with the \
+                 Battery Level variable right after the last slash. Windows may ask whether DeskSpace can use the \
+                 network: allow it.",
+            );
+        }
         ui::quiet(
             ui,
             if anywhere {

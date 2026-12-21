@@ -427,7 +427,6 @@ impl Settings {
             countdown: c.countdown.clone(),
             world: c.world.clone(),
             habits: c.habits.clone(),
-            habit_weeks: c.habit_weeks,
             ..Default::default()
         };
         Sample { parts, scale, config, tone: self.tone(style.tone) }

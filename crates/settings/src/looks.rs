@@ -147,6 +147,7 @@ pub fn themes() -> Vec<(&'static str, Theme)> {
             face,
             wallpaper: Some(Wallpaper::Effect { name: effect.into() }),
             effects: [(effect.to_string(), look)].into(),
+            layout: None,
         }
     };
     let sound = |shape, jitter, thickness, glow| Sound { shape, jitter, thickness, glow, ..Default::default() };

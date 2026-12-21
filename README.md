@@ -27,7 +27,8 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Take turns**: a new wallpaper every so many minutes from a list you make, in order or shuffled. "Next wallpaper"
   in the tray menu skips ahead.
 - **Themes**: a whole look at once (wallpaper, text style, clock and sound line). Save your own or start from a
-  ready-made one. They leave your widgets where they are, and your fonts too if you like.
+  ready-made one. Your own also keep which widgets you have, where they are and how they show things; ready-made
+  ones leave your widgets alone. Either can leave your fonts alone too.
 - **Depth follows** the mouse or your head, so the screens look like windows. The Room effect is a real 3D space;
   scenes use their own layers; a picture gets depth from a depth map beside it (`photo.jpg` and
   `photo.depth.png`, white is near). Head tracking runs the `wallpaper tracking` project on the desktop, and the
@@ -47,8 +48,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   rest), date, weather with a
   forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
   the month and the year is done.
-- **Habit tracker**: squares for days as on GitHub, greener the more habits were done. Click a habit on the desktop
-  to tick it for today, or a square first to tick an earlier day. Kept in `habits.json`.
+- **Habit tracker**: this year's days as squares, as on GitHub, in the Windows accent color, fuller the more habits
+  were done. Click a habit on the desktop to tick it for today, or a square first to tick an earlier day. Kept in
+  `habits.md`, a table you can read.
 - **Productivity dashboard**: under Widgets, *Set it up* lays out clock, date, month and year done, habits, note,
   month and calendar on the screen picked there. *Put back how it was* undoes it while the settings stay open.
 - **Audio visualizer** is a line, ribbons, bars, dots or a wave that moves with whatever the PC is playing,

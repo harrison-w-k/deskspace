@@ -457,9 +457,6 @@ fn read_done(text: &str) -> Done {
     done
 }
 
-/// The green of GitHub's squares.
-pub const HABIT_GREEN: [u8; 3] = [57, 211, 83];
-
 /// A whole look, kept under a name.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -471,6 +468,48 @@ pub struct Theme {
     /// None leaves the wallpaper alone.
     pub wallpaper: Option<Wallpaper>,
     pub effects: BTreeMap<String, EffectLook>,
+    /// None (the ready-made ones) leaves the widgets alone.
+    pub layout: Option<Layout>,
+}
+
+/// Which widgets there are, where, and how they show things. Not what is in them: notes, habits, places.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub widgets: BTreeMap<WidgetKind, Option<String>>,
+    pub places: BTreeMap<WidgetKind, Position>,
+    pub sizes: BTreeMap<WidgetKind, f32>,
+    pub aligns: BTreeMap<WidgetKind, Align>,
+    pub clock_seconds: bool,
+    pub big_seconds: bool,
+    pub clock_24h: bool,
+    pub forecast: bool,
+    pub fahrenheit: bool,
+    pub vitals: BTreeSet<Vital>,
+}
+
+impl Config {
+    pub fn layout(&self) -> Layout {
+        Layout {
+            widgets: self.widgets.clone(),
+            places: self.places.clone(),
+            sizes: self.sizes.clone(),
+            aligns: self.aligns.clone(),
+            clock_seconds: self.clock_seconds,
+            big_seconds: self.big_seconds,
+            clock_24h: self.clock_24h,
+            forecast: self.forecast,
+            fahrenheit: self.fahrenheit,
+            vitals: self.vitals.clone(),
+        }
+    }
+
+    pub fn set_layout(&mut self, l: &Layout) {
+        let l = l.clone();
+        (self.widgets, self.places, self.sizes, self.aligns, self.vitals) = (l.widgets, l.places, l.sizes, l.aligns, l.vitals);
+        (self.clock_seconds, self.big_seconds, self.clock_24h, self.forecast, self.fahrenheit) =
+            (l.clock_seconds, l.big_seconds, l.clock_24h, l.forecast, l.fahrenheit);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -557,8 +596,6 @@ pub struct Config {
     pub countdown: Option<Countdown>,
     pub world: Vec<WorldClock>,
     pub habits: Vec<Habit>,
-    /// How many weeks the habit tracker shows, 13 to 53.
-    pub habit_weeks: u32,
     /// Looks saved by name.
     pub themes: BTreeMap<String, Theme>,
     pub city: Option<City>,
@@ -617,7 +654,6 @@ impl Default for Config {
             countdown: None,
             world: vec![],
             habits: vec![],
-            habit_weeks: 26,
             themes: BTreeMap::new(),
             city: None,
             fahrenheit: true,
@@ -703,7 +739,6 @@ impl Config {
         }
         // Edited by hand or by a later version, so nothing here is trusted to be in range.
         c.sizes.values_mut().for_each(|s| *s = if s.is_finite() { s.clamp(0.5, 2.5) } else { 1.0 });
-        c.habit_weeks = c.habit_weeks.clamp(13, 53);
         let s = &mut c.sound;
         (s.width, s.height) = (s.width.clamp(0.15, 1.0), s.height.clamp(60.0, 300.0));
         (s.jitter, s.thickness) = (s.jitter.clamp(0.0, 1.0), s.thickness.clamp(1.0, 8.0));
@@ -726,14 +761,6 @@ impl Config {
             self.looks.remove(&kind);
         } else {
             self.looks.insert(kind, own);
-        }
-    }
-
-    /// The habit tracker in green, unless it has a look of its own.
-    pub fn green_habits(&mut self) {
-        if !self.looks.contains_key(&WidgetKind::Habits) {
-            let look = Style { tone: Tone::Own(HABIT_GREEN), ..self.style.clone() };
-            self.set_look(WidgetKind::Habits, &look);
         }
     }
 

@@ -7,7 +7,7 @@ impl Settings {
     pub fn look(&self) -> Theme {
         let c = &self.config;
         let wallpaper = Some(c.wallpaper.clone());
-        Theme { style: c.style.clone(), looks: c.looks.clone(), sound: c.sound, face: c.face, wallpaper, effects: c.effects.clone() }
+        Theme { style: c.style.clone(), looks: c.looks.clone(), sound: c.sound, face: c.face, wallpaper, effects: c.effects.clone(), layout: Some(c.layout()) }
     }
 
     /// A theme as it would be put on now: without what is to stay as it is.
@@ -40,6 +40,9 @@ impl Settings {
         }
         // Effects the theme says nothing about keep their options.
         c.effects.extend(theme.effects.clone());
+        if let Some(l) = &theme.layout {
+            c.set_layout(l);
+        }
         self.collect_mine();
     }
 
@@ -51,6 +54,7 @@ impl Settings {
             && c.face == theme.face
             && theme.wallpaper.as_ref().is_none_or(|w| *w == c.wallpaper && !c.rotation.on)
             && theme.effects.iter().all(|(name, look)| self.effect_look(name) == *look)
+            && theme.layout.as_ref().is_none_or(|l| *l == c.layout())
     }
 
     pub fn themes(&mut self, ui: &mut Ui) {
@@ -65,7 +69,7 @@ impl Settings {
                 ui::toggle(ui, &mut self.config.keep_fonts, "Keep them in every theme")
             });
         });
-        ui::card(ui, "Yours", "", |ui| {
+        ui::card(ui, "Yours", "They keep which widgets you have, where they are and how they show things too.", |ui| {
             ui.horizontal_wrapped(|ui| {
                 let field = ui.add(ui::field(&mut self.theme_name, "Name", 240.0));
                 let name = self.theme_name.trim().to_string();
@@ -164,8 +168,13 @@ mod tests {
         let mine = s.look();
         s.wear(&looks::themes()[0].1);
         assert!(!s.wears(&mine));
+        // Saved themes keep where the widgets were too; ready-made ones leave them be.
+        s.config.widgets.clear();
+        s.config.clock_24h = !s.config.clock_24h;
+        s.wear(&arcade);
+        assert!(s.config.widgets.is_empty());
         s.wear(&mine);
-        assert!(s.wears(&arcade));
+        assert!(s.wears(&arcade) && s.wears(&mine) && !s.config.widgets.is_empty() && s.config.clock_24h == Config::default().clock_24h);
     }
 
     #[test]

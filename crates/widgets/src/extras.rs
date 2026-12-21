@@ -5,7 +5,7 @@ use crate::data;
 use chrono::{Datelike, NaiveDateTime, Offset, TimeZone};
 use deskspace_core::{
     config::{Vital, WorldClock},
-    place::{CELL, GRID_X, GRID_Y, HABIT_ROW, HABIT_WIDE, HABITS_Y, NOTE_MOST, habit_columns},
+    place::{CELL, GRID_X, GRID_Y, HABIT_ROW, HABIT_WIDE, HABITS_Y, NOTE_MOST, WEEKS, habit_columns},
 };
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER};
 
@@ -36,10 +36,10 @@ pub enum Tap {
     Habit(i64),
 }
 
-/// The first day of the habit tracker: as many weeks back as it shows, at the start of a week.
-fn first_day(config: &Config, today: NaiveDate) -> NaiveDate {
-    let into = (today.weekday().num_days_from_monday() + 7 - week_start()) % 7;
-    today - chrono::Days::new((into + 7 * (config.habit_weeks.clamp(13, 53) - 1)) as u64)
+/// The first day of the habit tracker's first column: the start of the week the year starts in.
+fn first_day(today: NaiveDate) -> NaiveDate {
+    let new_year = today.with_ordinal(1).unwrap_or(today);
+    new_year - chrono::Days::new(((new_year.weekday().num_days_from_monday() + 7 - week_start()) % 7) as u64)
 }
 
 /// The day or habit at a point of the habit tracker, at 100% scaling.
@@ -47,8 +47,8 @@ pub fn habit_tap(config: &Config, today: NaiveDate, x: f32, y: f32) -> Option<Ta
     let (w, _) = deskspace_core::place::habits_size(config);
     if (GRID_Y..GRID_Y + 7.0 * CELL).contains(&y) && x >= GRID_X {
         let (column, row) = (((x - GRID_X) / CELL) as u32, ((y - GRID_Y) / CELL) as u32);
-        let day = first_day(config, today) + chrono::Days::new((column * 7 + row) as u64);
-        return (column < config.habit_weeks.clamp(13, 53) && day <= today).then_some(Tap::Day(day));
+        let day = first_day(today) + chrono::Days::new((column * 7 + row) as u64);
+        return (column < WEEKS && day.year() == today.year() && day <= today).then_some(Tap::Day(day));
     }
     if y < HABITS_Y || x < 18.0 {
         return None;
@@ -368,31 +368,27 @@ impl Painter {
         if picked == today && streak > 1 {
             told += &format!("  ·  {streak} day streak");
         }
-        self.pair(("Habits", 14.0, 0.95), (&told, 13.0, 0.84), 8.0, 20.0, w)?;
-        let (first, weeks, start) = (first_day(c, today), c.habit_weeks.clamp(13, 53), week_start());
+        self.pair((&format!("Habits {}", today.year()), 14.0, 0.95), (&told, 13.0, 0.84), 8.0, 20.0, w)?;
+        let (first, start) = (first_day(today), week_start());
         for row in [1, 3, 5] {
             let name = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][((row + start) % 7) as usize];
             self.text(name, (16.0, GRID_Y + CELL * row as f32 - 2.0, 26.0, 15.0), 10.0, WHITE, 0.7, Style::Normal)?;
         }
-        let mut named: Option<u32> = None;
-        for column in 0..weeks {
+        for column in 0..WEEKS {
             let monday = first + chrono::Days::new(column as u64 * 7);
-            let new_month = column == 0 || (monday - chrono::Days::new(7)).month() != monday.month();
-            // A label needs room, so one squeezed against the last is left out.
-            if new_month && named.is_none_or(|n| column >= n + 3) && column + 2 < weeks {
+            // A month is named above the week its first day is in.
+            if let Some(first) = (0..7).map(|r| monday + chrono::Days::new(r)).find(|d| d.day() == 1 && d.year() == today.year()) {
                 let at = (GRID_X + CELL * column as f32, 29.0, 44.0, 15.0);
-                // A new year is named by its number.
-                let (label, alpha) = if monday.month() == 1 { (monday.format("%Y"), 0.95) } else { (monday.format("%b"), 0.7) };
-                self.text(&label.to_string(), at, 10.0, WHITE, alpha, Style::Normal)?;
-                named = Some(column);
+                self.text(&first.format("%b").to_string(), at, 10.0, WHITE, 0.7, Style::Normal)?;
             }
             for row in 0..7 {
                 let day = monday + chrono::Days::new(row);
-                if day > today {
-                    break;
+                if day.year() != today.year() {
+                    continue;
                 }
                 let at = (GRID_X + CELL * column as f32, GRID_Y + CELL * row as f32, CELL - 3.0, CELL - 3.0);
                 match count(day) {
+                    _ if day > today => self.round(at, 2.5, WHITE, 0.05)?,
                     0 => self.round(at, 2.5, WHITE, 0.13)?,
                     n => {
                         let level = (4 * n).div_ceil(all).clamp(1, 4);
@@ -549,13 +545,19 @@ mod tests {
     fn a_tap_finds_its_day_and_habit() {
         use deskspace_core::config::Habit;
         let habit = |id, name: &str| Habit { id, name: name.into() };
-        let c = Config { habits: vec![habit(7, "Read"), habit(9, "Run")], habit_weeks: 26, ..Default::default() };
+        let c = Config { habits: vec![habit(7, "Read"), habit(9, "Run")], ..Default::default() };
         let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-        let first = first_day(&c, today);
-        assert_eq!(habit_tap(&c, today, GRID_X + 5.0, GRID_Y + 5.0), Some(Tap::Day(first)));
-        let last = GRID_X + CELL * 25.0 + 5.0;
-        let column: Vec<_> = (0..7).filter_map(|r| habit_tap(&c, today, last, GRID_Y + CELL * r as f32 + 5.0)).collect();
-        assert!(column.contains(&Tap::Day(today)) && column.iter().all(|t| matches!(t, Tap::Day(d) if *d <= today)));
+        let first = first_day(today);
+        assert!(first <= NaiveDate::from_ymd_opt(2026, 1, 1).unwrap() && first.year() >= 2025);
+        // The first column holds New Year's Day, and only the days of this year answer.
+        let column = |c0: f32| -> Vec<Tap> {
+            (0..7).filter_map(|r| habit_tap(&c, today, GRID_X + CELL * c0 + 5.0, GRID_Y + CELL * r as f32 + 5.0)).collect()
+        };
+        let new_year = Tap::Day(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
+        assert!(column(0.0).contains(&new_year) && column(0.0).iter().all(|t| matches!(t, Tap::Day(d) if d.year() == 2026)));
+        let weeks = (0..WEEKS).filter(|&k| column(k as f32).contains(&Tap::Day(today))).count();
+        assert_eq!(weeks, 1);
+        assert!((0..WEEKS).all(|k| column(k as f32).iter().all(|t| matches!(t, Tap::Day(d) if *d <= today))));
         assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + 10.0), Some(Tap::Habit(7)));
         assert_eq!(habit_tap(&c, today, 40.0 + HABIT_WIDE, HABITS_Y + 10.0), Some(Tap::Habit(9)));
         assert_eq!(habit_tap(&c, today, 40.0, HABITS_Y + HABIT_ROW + 10.0), None);
@@ -650,8 +652,7 @@ mod tests {
         let past = Config { countdown: countdown("Moved in", "2024-03-01"), clock_24h: true, ..Default::default() };
         let none = Config { vitals: Default::default(), ..Default::default() };
         let habit = |id, name: &str| deskspace_core::config::Habit { id, name: name.into() };
-        let mut habits = Config { habits: vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")], habit_weeks: 16, ..full.clone() };
-        habits.green_habits();
+        let habits = Config { habits: vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")], ..full.clone() };
         let day = now.date_naive();
         data.done = (1..4).map(|id| (id, (0..120).filter(|d| (d * 7 + id * 3) % 5 < 3 + id % 2).map(|d| (day - chrono::Days::new(d as u64)).to_string()).collect())).collect();
         let m = Monitor {
@@ -677,9 +678,10 @@ mod tests {
                 (&none, K::Weather),
                 (&none, K::Vitals),
             ],
-            vec![(&habits, K::Progress), (&habits, K::Habits), (&none, K::Habits)],
+            vec![(&habits, K::Progress), (&none, K::Habits), (&habits, K::Habits)],
         ];
-        let (w, h) = (2 * columns.len() * 540, 1560);
+        // The habit tracker is wider than a column, so each half has room for it at its right.
+        let (w, h) = (2 * columns.len() * 540 + 1600, 1560);
         let shade = |i| if i % w < w / 2 { [235, 225, 170, 255] } else { [30, 18, 12, 255] };
         let mut sheet: Vec<[u8; 4]> = (0..w * h).map(shade).collect();
         for (column, widgets) in columns.iter().chain(&columns).enumerate() {
@@ -689,7 +691,7 @@ mod tests {
                 let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false };
                 let draw = |_: HDC, (pw, ph): (i32, i32), pixels: *const [u8; 4]| {
                     for i in 0..(pw * ph) as usize {
-                        let (px, left) = (unsafe { *pixels.add(i) }, column * 540 + i % pw as usize);
+                        let (px, left) = (unsafe { *pixels.add(i) }, column * 540 + (column / columns.len()) * 800 + i % pw as usize);
                         let to = (y + i / pw as usize) * w + left;
                         for c in 0..3 {
                             sheet[to][c] = px[c] + (sheet[to][c] as u32 * (255 - px[3] as u32) / 255) as u8;

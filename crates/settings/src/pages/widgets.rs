@@ -79,8 +79,7 @@ impl Settings {
                 if let Some(before) = self.before_dashboard.clone() {
                     if ui::button(ui, "\u{E7A7}", "Put back how it was").clicked() {
                         let c = &mut self.config;
-                        (c.widgets, c.places, c.sizes, c.looks, c.habits, c.habit_weeks) =
-                            (before.widgets, before.places, before.sizes, before.looks, before.habits, before.habit_weeks);
+                        (c.widgets, c.places, c.sizes, c.habits) = (before.widgets, before.places, before.sizes, before.habits);
                         self.before_dashboard = None;
                     }
                 } else if ui::button(ui, "\u{E80A}", "Set it up").clicked() {
@@ -401,10 +400,6 @@ impl Settings {
         if self.config.habits.len() < 8 && ui::button(ui, "\u{E710}", "Add a habit").clicked() {
             let id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
             self.config.habits.push(Habit { id, name: String::new() });
-        }
-        ui::row(ui, "Weeks shown", "", |ui| ui.add(DragValue::new(&mut self.config.habit_weeks).range(13..=53).suffix(" weeks")));
-        if !self.config.looks.contains_key(&WidgetKind::Habits) && ui::button(ui, "", "GitHub's green").clicked() {
-            self.config.green_habits();
         }
     }
 

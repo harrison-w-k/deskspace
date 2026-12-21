@@ -42,7 +42,9 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
 }
 
 /// Of a square of the habit tracker with the space after it, and where they start.
-pub const CELL: f32 = 14.0;
+pub const CELL: f32 = 13.0;
+/// Week columns: a year touches 53 weeks, or 54 when it starts at the very end of one and is a leap year.
+pub const WEEKS: u32 = 54;
 pub const GRID_X: f32 = 44.0;
 pub const GRID_Y: f32 = 48.0;
 /// Where the habits' names start, and the height of each.
@@ -61,8 +63,7 @@ pub fn habits_size(config: &Config) -> (f32, f32) {
     if config.habits.is_empty() {
         return (300.0, 52.0);
     }
-    let weeks = config.habit_weeks.clamp(13, 53) as f32;
-    let w = (GRID_X + CELL * weeks + 15.0).max(300.0);
+    let w = GRID_X + CELL * WEEKS as f32 + 15.0;
     let n = config.habits.len();
     let across = ((w - 36.0) / HABIT_WIDE).max(1.0) as usize;
     (w, HABITS_Y + HABIT_ROW * n.div_ceil(across) as f32 + 8.0)
@@ -74,14 +75,13 @@ pub fn dashboard(config: &mut Config, m: &Monitor) {
     use WidgetKind::*;
     let (wide, high) = (m.px.w as f32 / m.scale, m.px.h as f32 / m.scale);
     let room = wide - 2.0 * EDGE - 2.0 * (300.0 + GAP);
-    config.habit_weeks = (((room - GRID_X - 15.0) / CELL) as u32).clamp(13, 53);
-    let middle = room >= 300.0;
     if config.habits.is_empty() {
         let habit = |id, name: &str| crate::config::Habit { id, name: name.into() };
         config.habits = vec![habit(1, "Exercise"), habit(2, "Read"), habit(3, "Drink water")];
     }
-    let right = if middle { vec![Month, Calendar] } else { vec![Month, Calendar, Habits] };
-    let columns = [(EDGE, vec![Clock, Date, Progress, Note]), (wide - EDGE - 300.0, right)];
+    let (habits_w, habits_h) = habits_size(config);
+    let middle = room >= habits_w;
+    let columns = [(EDGE, vec![Clock, Date, Progress, Note]), (wide - EDGE - 300.0, vec![Month, Calendar])];
     let mut put: Vec<(WidgetKind, f32, f32)> = vec![];
     for (x, kinds) in columns {
         let mut y = EDGE;
@@ -93,10 +93,8 @@ pub fn dashboard(config: &mut Config, m: &Monitor) {
             y += h + GAP;
         }
     }
-    if middle {
-        let w = full_size(config, Habits, m).0;
-        put.push((Habits, (wide - w) / 2.0, EDGE));
-    }
+    // Between the two columns, or else along the bottom.
+    put.push(if middle { (Habits, (wide - habits_w) / 2.0, EDGE) } else { (Habits, EDGE, high - EDGE - habits_h) });
     let ours: Vec<WidgetKind> = put.iter().map(|p| p.0).collect();
     config.places.retain(|kind, p| p.monitor != m.key || !config.widgets.contains_key(kind) || ours.contains(kind));
     for (kind, x, y) in put {
@@ -105,7 +103,6 @@ pub fn dashboard(config: &mut Config, m: &Monitor) {
         let at = Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x: (x / wide) as f64, y: (y / high).min(0.95) as f64 };
         config.places.insert(kind, at);
     }
-    config.green_habits();
 }
 
 /// Pixels for each unit of `full_size`. The visualizer has a width and height of its own instead.
@@ -223,7 +220,6 @@ mod tests {
             c.places.insert(WidgetKind::Media, Position { assigned: None, monitor: "laptop".into(), x: 0.1, y: 0.1 });
             dashboard(&mut c, &m);
             assert!(!c.places.contains_key(&WidgetKind::Media), "makes room for its own");
-            assert!(c.looks.contains_key(&WidgetKind::Habits));
             let all = widgets(&c, std::slice::from_ref(&m), |kind, m| full_size(&c, kind, m));
             let all: Vec<_> = all.into_iter().filter(|a| a.0 != WidgetKind::Visualizer).collect();
             for (i, a) in all.iter().enumerate() {

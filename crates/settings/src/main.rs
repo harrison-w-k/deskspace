@@ -108,6 +108,7 @@ struct Settings {
     held: Option<snap::Held>,
     /// Widgets can be dragged on the desktop now.
     loose: bool,
+    account: pages::account::Account,
     startup: bool,
     news: News,
     newer: Receiver<News>,
@@ -142,6 +143,10 @@ struct Settings {
     settled: config::Layout,
     /// Widgets picked together with Ctrl or Shift, to change all at once.
     selected: BTreeSet<WidgetKind>,
+    /// Copied widgets and where each was on its screen, to paste on another.
+    clip: Vec<(WidgetKind, [f64; 2])>,
+    /// Which of the phone's addresses the code shows.
+    phone_route: usize,
     /// Only in the mode that takes pictures of the pages. Nothing is saved or posted then.
     shot: Option<shot::Shot>,
 }
@@ -216,6 +221,7 @@ impl Settings {
             picked: main_screen(&mons),
             held: None,
             loose: false,
+            account: Default::default(),
             mons,
             saved: config.clone(),
             changed_at: None,
@@ -244,6 +250,8 @@ impl Settings {
             redo: vec![],
             settled: config.layout(),
             selected: BTreeSet::new(),
+            clip: vec![],
+            phone_route: 0,
             shot: None,
             config,
         };
@@ -285,6 +293,7 @@ impl Settings {
             self.collect_mine();
         }
         self.pictures.tidy(ctx);
+        self.account_news(ctx);
         let Some(news) = self.newer.try_iter().last() else { return };
         // Edited by hand or by another program. This window's own saves come by here too, and change nothing.
         if news.config != self.news.config && self.config == self.saved && self.shot.is_none() {

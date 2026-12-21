@@ -81,7 +81,9 @@ pub enum WidgetKind {
     Media,
     Visualizer,
     Weather,
-    Claude,
+    /// The plan limits of `Config::ai`. Saved under the name it had when it showed only Claude's.
+    #[serde(rename = "claude")]
+    Ai,
     Vitals,
     Phone,
     /// Sleep, steps and heart from Apple Health, sent by the iPhone.
@@ -104,7 +106,7 @@ impl WidgetKind {
         Self::Media,
         Self::Visualizer,
         Self::Weather,
-        Self::Claude,
+        Self::Ai,
         Self::Vitals,
         Self::Phone,
         Self::Health,
@@ -125,7 +127,7 @@ impl WidgetKind {
             Self::Media => "Now playing",
             Self::Visualizer => "Audio visualizer",
             Self::Weather => "Weather",
-            Self::Claude => "Claude usage",
+            Self::Ai => "AI usage",
             Self::Vitals => "System vitals",
             Self::Phone => "iPhone battery",
             Self::Health => "Health",
@@ -368,6 +370,34 @@ pub enum Face {
     Words,
 }
 
+pub type Copies = BTreeMap<WidgetKind, BTreeMap<String, [f64; 2]>>;
+
+/// Whose plan limits the AI usage widget shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ai {
+    Claude,
+    Gemini,
+    Chatgpt,
+}
+
+impl Ai {
+    pub const ALL: [Ai; 3] = [Self::Claude, Self::Gemini, Self::Chatgpt];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+            Self::Gemini => "Gemini",
+            Self::Chatgpt => "ChatGPT",
+        }
+    }
+}
+
+/// ChatGPT is there to be chosen; themes saved before there was a choice get these too.
+fn default_ai() -> BTreeSet<Ai> {
+    [Ai::Claude, Ai::Gemini].into()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vital {
@@ -482,6 +512,7 @@ pub struct Theme {
 pub struct Layout {
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
     pub places: BTreeMap<WidgetKind, Position>,
+    pub copies: Copies,
     pub sizes: BTreeMap<WidgetKind, f32>,
     pub aligns: BTreeMap<WidgetKind, Align>,
     pub clock_seconds: bool,
@@ -490,6 +521,8 @@ pub struct Layout {
     pub forecast: bool,
     pub fahrenheit: bool,
     pub vitals: BTreeSet<Vital>,
+    #[serde(default = "default_ai")]
+    pub ai: BTreeSet<Ai>,
 }
 
 impl Config {
@@ -497,6 +530,7 @@ impl Config {
         Layout {
             widgets: self.widgets.clone(),
             places: self.places.clone(),
+            copies: self.copies.clone(),
             sizes: self.sizes.clone(),
             aligns: self.aligns.clone(),
             clock_seconds: self.clock_seconds,
@@ -505,12 +539,15 @@ impl Config {
             forecast: self.forecast,
             fahrenheit: self.fahrenheit,
             vitals: self.vitals.clone(),
+            ai: self.ai.clone(),
         }
     }
 
     pub fn set_layout(&mut self, l: &Layout) {
         let l = l.clone();
         (self.widgets, self.places, self.sizes, self.aligns, self.vitals) = (l.widgets, l.places, l.sizes, l.aligns, l.vitals);
+        self.ai = l.ai;
+        self.copies = l.copies;
         (self.clock_seconds, self.big_seconds, self.clock_24h, self.forecast, self.fahrenheit) =
             (l.clock_seconds, l.big_seconds, l.clock_24h, l.forecast, l.fahrenheit);
     }
@@ -578,6 +615,8 @@ pub struct Config {
     pub widgets: BTreeMap<WidgetKind, Option<String>>,
     /// Where widgets were put, if not left in the column.
     pub places: BTreeMap<WidgetKind, Position>,
+    /// The same widget shown on other screens too: screen -> where, from 0 to 1 across and down.
+    pub copies: Copies,
     /// Widget -> how large, 0.5 to 2.5 (missing: 1).
     pub sizes: BTreeMap<WidgetKind, f32>,
     /// Widget -> which way its text goes (missing: by its place, see `place::align`).
@@ -598,6 +637,8 @@ pub struct Config {
     pub forecast: bool,
     /// Rows of the system widget.
     pub vitals: BTreeSet<Vital>,
+    /// Plans in the AI usage widget.
+    pub ai: BTreeSet<Ai>,
     pub note: String,
     pub countdown: Option<Countdown>,
     pub world: Vec<WorldClock>,
@@ -645,6 +686,7 @@ impl Default for Config {
             tracker: None,
             widgets: FIRST.into_iter().map(|k| (k, None)).collect(),
             places: BTreeMap::new(),
+            copies: BTreeMap::new(),
             sizes: BTreeMap::new(),
             aligns: BTreeMap::new(),
             style: Style::default(),
@@ -657,6 +699,7 @@ impl Default for Config {
             big_seconds: false,
             forecast: false,
             vitals: [Vital::Processor, Vital::Graphics, Vital::Memory].into(),
+            ai: default_ai(),
             note: String::new(),
             countdown: None,
             world: vec![],

@@ -35,13 +35,29 @@ pub fn unprotect(hex: &str) -> Option<String> {
 
 /// Ten random characters: short enough to type on a phone, far too many to guess over a network.
 pub fn new_key() -> Option<String> {
-    let mut bytes = [0; 5];
-    unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?;
-    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    random(5)
+}
+
+/// So many random bytes, written in hex.
+pub fn random(bytes: usize) -> Option<String> {
+    let mut all = vec![0; bytes];
+    unsafe { BCryptGenRandom(None, &mut all, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok().ok()?;
+    Some(all.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub fn sha256(text: &str) -> Option<String> {
+    let mut out = [0; 32];
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, text.as_bytes(), &mut out) }.ok().ok()?;
+    Some(out.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hashes_as_the_server_does() {
+        assert_eq!(super::sha256("abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
     #[test]
     fn round_trip() {
         let hidden = super::protect("https://example.com/secret").unwrap();

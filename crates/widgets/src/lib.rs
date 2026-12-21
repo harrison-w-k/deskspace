@@ -10,7 +10,7 @@ use figure::Pixel;
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use deskspace_core::{
     Config, Monitor, WidgetKind,
-    config::{Align, Card, Done, Edge, Face, Finish, Health, Ink, Phone, Style as Look, Weight},
+    config::{Ai, Align, Card, Done, Edge, Face, Finish, Health, Ink, Phone, Style as Look, Weight},
     place::{self, full_size},
 };
 pub use example::preview;
@@ -50,6 +50,8 @@ pub struct Data {
     /// From `Painter::note_height`.
     pub note_height: f32,
     pub claude: Option<std::result::Result<Limits, String>>,
+    pub gemini: Option<std::result::Result<Limits, String>>,
+    pub chatgpt: Option<std::result::Result<Limits, String>>,
     pub bars: Bars,
     pub media: Option<Media>,
     pub phone: Option<Phone>,
@@ -60,6 +62,16 @@ pub struct Data {
     pub done: Done,
     /// The day of the habit tracker that was clicked, if not today.
     pub habit_day: Option<NaiveDate>,
+}
+
+impl Data {
+    pub fn limits(&self, plan: Ai) -> &Option<std::result::Result<Limits, String>> {
+        match plan {
+            Ai::Claude => &self.claude,
+            Ai::Gemini => &self.gemini,
+            Ai::Chatgpt => &self.chatgpt,
+        }
+    }
 }
 
 pub const COVER: f32 = 64.0;
@@ -80,7 +92,12 @@ pub fn size(config: &Config, kind: WidgetKind, data: &Data, m: &Monitor) -> (f32
     let h = match kind {
         kind if extras::unset(config, kind) => 52.0,
         WidgetKind::Note => data.note_height,
-        WidgetKind::Claude if !matches!(data.claude, Some(Ok(_))) => 52.0,
+        // A line for a plan still loading or in trouble, two bars for one that answered.
+        WidgetKind::Ai => {
+            let plans = config.ai.iter().map(|&plan| matches!(data.limits(plan), Some(Ok(_))));
+            let tail = if plans.clone().next_back() == Some(true) { 16.0 } else { 0.0 };
+            plans.map(|ok| if ok { 108.0 } else { 52.0 }).sum::<f32>().max(52.0) + tail
+        }
         WidgetKind::Weather if !matches!(data.weather, Some(Ok(_))) => 52.0,
         WidgetKind::Vitals if data.vitals.is_none() => 52.0,
         WidgetKind::Phone if data.phone.is_none() => 52.0,
@@ -99,9 +116,14 @@ pub fn unset(config: &Config, kind: WidgetKind) -> bool {
     match kind {
         WidgetKind::Weather => config.city.is_none(),
         WidgetKind::Calendar => config.calendar.is_none(),
-        WidgetKind::Phone | WidgetKind::Health => config.phone.is_none(),
+        WidgetKind::Phone | WidgetKind::Health => no_phone(config),
         _ => extras::unset(config, kind),
     }
+}
+
+/// Neither the address for this network nor an account is there for a phone to report to.
+fn no_phone(config: &Config) -> bool {
+    config.phone.is_none() && !deskspace_core::account::signed_in()
 }
 
 /// The colour chosen in Windows' settings, light enough to see on a dark wallpaper.
@@ -270,6 +292,8 @@ pub struct Scene<'a> {
     pub align: Align,
     /// It can be dragged now, and shows how large it is.
     pub loose: bool,
+    /// Picked to be dragged together with others: a heavier frame.
+    pub picked: bool,
 }
 
 impl Painter {
@@ -448,14 +472,15 @@ impl Painter {
             self.underlay(drawn.pixels(), size, scale, (card, border), shade, strength, (&mask, glassy, outline));
         }
         if scene.loose {
-            let (w, h, line) = (drawn.w, drawn.h, (2.0 * scale).round().max(1.0) as i32);
+            let (thick, dim) = if scene.picked { (6.0, 140) } else { (2.0, 80) };
+            let (w, h, line) = (drawn.w, drawn.h, (thick * scale).round().max(1.0) as i32);
             for (i, p) in drawn.pixels().iter_mut().enumerate() {
                 let (x, y) = (i as i32 % w, i as i32 / w);
                 if x.min(y).min(w - 1 - x).min(h - 1 - y) < line {
                     *p = [230; 4];
                 } else {
                     // Where nothing is drawn, the mouse would go through.
-                    p[3] += ((255 - p[3] as u16) * 80 / 255) as u8;
+                    p[3] += ((255 - p[3] as u16) * dim / 255) as u8;
                 }
             }
         }
@@ -472,6 +497,31 @@ impl Painter {
         }
         if own && scene.data.bars.iter().any(|&b| b > 0.0) {
             self.canvas.replace(Some(drawn));
+        }
+        Ok(())
+    }
+
+    /// Each chosen plan's 5-hour and weekly limits, one plan below the other.
+    fn usage(&self, s: &Scene, w: f32) -> Result<()> {
+        if s.config.ai.is_empty() {
+            return self.note("AI usage", "Choose one in DeskSpace", w);
+        }
+        let mut y = 0.0;
+        for &plan in &s.config.ai {
+            let name = plan.label();
+            let trouble = match s.data.limits(plan) {
+                Some(Ok(l)) => {
+                    for (i, (span, limit)) in [("5 hours", &l.five_hours), ("week", &l.week)].into_iter().enumerate() {
+                        self.limit(&format!("{name}, {span}"), limit.as_ref(), y + 10.0 + 54.0 * i as f32, s, w)?;
+                    }
+                    y += 108.0;
+                    continue;
+                }
+                Some(Err(e)) => e,
+                None => "Loading",
+            };
+            self.pair((name, 14.0, 0.9), (trouble, 13.0, 0.76), y + 15.0, 22.0, w)?;
+            y += 52.0;
         }
         Ok(())
     }
@@ -659,16 +709,7 @@ impl Painter {
                     self.text("Nothing playing", (92.0, 33.0, w - 108.0, 22.0), 14.0, WHITE, 0.74, self.way(false))?;
                 }
             },
-            WidgetKind::Claude => match &s.data.claude {
-                None => self.note("Claude", "Loading", w)?,
-                Some(Err(e)) => self.note("Claude", e, w)?,
-                Some(Ok(l)) => {
-                    let parts = [("Claude, 5 hours", &l.five_hours), ("Claude, week", &l.week)];
-                    for (i, (name, limit)) in parts.into_iter().enumerate() {
-                        self.limit(name, limit.as_ref(), 10.0 + 54.0 * i as f32, s, w)?;
-                    }
-                }
-            },
+            WidgetKind::Ai => self.usage(s, w)?,
             WidgetKind::Vitals => match s.data.vitals {
                 _ if s.config.vitals.is_empty() => self.note("System", "Choose rows in DeskSpace", w)?,
                 None => self.note("System", "Loading", w)?,
@@ -678,7 +719,7 @@ impl Painter {
                 Some(p) => {
                     self.pair(("iPhone", 14.0, 0.95), (&format!("{}%", p.level), 14.0, 0.95), 10.0, 20.0, w)?;
                     self.bar(34.0, w, p.level as u32, if p.level <= 20 { NEARLY_OUT } else { CHARGED })?;
-                    let told = if s.config.phone.is_none() {
+                    let told = if no_phone(s.config) {
                         "Set it up again in DeskSpace".into()
                     } else if !s.data.phone_listening {
                         PORT_TAKEN.into()
@@ -687,13 +728,13 @@ impl Painter {
                     };
                     self.text(&told, line(42.0, 18.0), 12.0, WHITE, 0.76, self.way(false))?;
                 }
-                None if s.config.phone.is_none() => self.note("iPhone", "Set it up in DeskSpace", w)?,
+                None if no_phone(s.config) => self.note("iPhone", "Set it up in DeskSpace", w)?,
                 None if !s.data.phone_listening => self.note("iPhone", PORT_TAKEN, w)?,
                 None => self.note("iPhone", "Waiting for its Shortcut", w)?,
             },
             WidgetKind::Health => match s.data.health {
                 Some(h) => {
-                    let told = if s.config.phone.is_none() {
+                    let told = if no_phone(s.config) {
                         "Set it up again in DeskSpace".into()
                     } else if !s.data.phone_listening {
                         PORT_TAKEN.into()
@@ -703,7 +744,7 @@ impl Painter {
                     self.pair(("Health", 14.0, 0.95), (&told, 12.0, 0.76), 10.0, 20.0, w)?;
                     self.health(&h, w)?;
                 }
-                None if s.config.phone.is_none() => self.note("Health", "Set it up in DeskSpace", w)?,
+                None if no_phone(s.config) => self.note("Health", "Set it up in DeskSpace", w)?,
                 None if !s.data.phone_listening => self.note("Health", PORT_TAKEN, w)?,
                 None => self.note("Health", "Waiting for its Shortcut", w)?,
             },
@@ -1578,7 +1619,7 @@ mod tests {
         let (data, none) = (sample(now), Data::default());
         let painter = Painter::new(&config.style, accent).unwrap();
         fn scene<'a>(config: &'a Config, data: &'a Data, now: DateTime<Local>) -> Scene<'a> {
-            Scene { config, data, now, goodnight: false, seconds: false, align: Align::Left, loose: false }
+            Scene { config, data, now, goodnight: false, seconds: false, align: Align::Left, loose: false, picked: false }
         }
         let bright = |_: f32, y: f32| [236 - (y * 40.0) as u8, 222, 190 + (y * 50.0) as u8];
         let dark = |x: f32, y: f32| [12 + (x * 20.0) as u8, 18 + (y * 20.0) as u8, 30 + (y * 24.0) as u8];
@@ -1681,7 +1722,7 @@ mod tests {
             let started = std::time::Instant::now();
             for i in 0..200 {
                 let now = Local::now() + chrono::Duration::milliseconds(33 * i);
-                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false };
+                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false, picked: false };
                 painter.draw(kind, &m, &scene, |_, _, _| {}).unwrap();
             }
             started.elapsed() / 200

@@ -725,7 +725,7 @@ mod tests {
             let mut y = 20;
             for &(config, kind) in widgets {
                 data.note_height = painter.note_height(&config.note);
-                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false };
+                let scene = Scene { config, data: &data, now, goodnight: false, seconds: false, align: Align::Left, loose: false, picked: false };
                 let draw = |_: HDC, (pw, ph): (i32, i32), pixels: *const [u8; 4]| {
                     for i in 0..(pw * ph) as usize {
                         let (px, left) = (unsafe { *pixels.add(i) }, column * 540 + (column / columns.len()) * 800 + i % pw as usize);

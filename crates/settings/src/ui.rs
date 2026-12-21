@@ -497,6 +497,26 @@ pub fn keys(ui: &mut Ui, keys: &[&str]) {
     }
 }
 
+/// A code a phone's camera reads.
+pub fn qr(ui: &mut Ui, text: &str) {
+    let Ok(code) = qrcodegen::QrCode::encode_text(text, qrcodegen::QrCodeEcc::Medium) else { return };
+    let size = 168.0;
+    let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, format!("QR code for {text}")));
+    let paint = ui.painter();
+    paint.rect_filled(rect, 6.0, Color32::WHITE);
+    // Four squares of white around it, as scanners expect.
+    let one = size / (code.size() + 8) as f32;
+    for y in 0..code.size() {
+        for x in 0..code.size() {
+            if code.get_module(x, y) {
+                let at = rect.min + vec2((x + 4) as f32, (y + 4) as f32) * one;
+                paint.rect_filled(egui::Rect::from_min_max(at, egui::pos2(at.x + one, at.y + one)), 0.0, Color32::BLACK);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

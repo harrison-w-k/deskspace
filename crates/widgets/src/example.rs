@@ -33,6 +33,8 @@ pub fn sample(now: DateTime<Local>) -> Data {
         weather: Some(Ok(Weather { now: 62, high: 66, low: 50, sky: "Partly cloudy", day: true, next })),
         media: Some(Media { title: "Weightless".into(), artist: "Marconi Union".into(), playing: true, art: Some((112, art.collect())) }),
         claude: Some(Ok(Limits { five_hours: limit(42, 3), week: limit(91, 80) })),
+        gemini: Some(Ok(Limits { five_hours: limit(12, 4), week: limit(4, 150) })),
+        chatgpt: Some(Ok(Limits { five_hours: limit(30, 2), week: limit(55, 100) })),
         calendar: Some(Ok(vec![
             event("Design review", "Room 4", -20, Some(0xE67C73)),
             event("Lunch with Sam", "", 90, None),
@@ -97,7 +99,7 @@ pub fn preview(config: &Config, tone: u32, parts: &[(WidgetKind, [f32; 4])], sca
     for &(kind, [x, y, wide, high]) in parts {
         let (left, top) = ((x * scale).round() as usize, (y * scale).round() as usize);
         let align = config.aligns.get(&kind).copied().unwrap_or_default();
-        let scene = Scene { config: &config, data: &data, now, goodnight: false, seconds: config.clock_seconds, align, loose: false };
+        let scene = Scene { config: &config, data: &data, now, goodnight: false, seconds: config.clock_seconds, align, loose: false, picked: false };
         painter.draw_at(kind, (wide, high), scale, &scene, |_, (pw, ph), pixels| {
             for py in 0..(ph as usize).min(h.saturating_sub(top)) {
                 for px in 0..(pw as usize).min(w.saturating_sub(left)) {

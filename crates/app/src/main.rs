@@ -2,7 +2,7 @@
 
 mod app;
 mod calendar;
-mod claude;
+mod usage;
 mod cursor;
 mod desktop;
 mod gpu;

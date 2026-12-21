@@ -36,10 +36,13 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
 - **Colors**: brightness, contrast, saturation, warmth, tint, red, green and blue of each monitor's part of the
   wallpaper. Nothing else on the screen changes, and neither does Windows' own wallpaper.
 - **Widgets** stay where they are on the desktop. Arrange them on the picture of each screen in the settings, or press
-  Unlock there to drag them on the desktop itself, until you press Done or close the settings.
+  Unlock there to drag them on the desktop itself, until you press Done or close the settings. Ctrl or Shift-click
+  picks several on one screen to drag together; a plain click lets them go. To show a widget on several screens, copy
+  it on the settings picture (Ctrl+C), choose another screen and paste (Ctrl+V); Delete takes the copy away.
 - **Battery, lock screen, maximized app**: the animation stops. With nothing to show, the video player exits.
-- **Claude usage** shows your plan's 5-hour and weekly limits and when they reset. Every 10 minutes (40 on battery)
-  it asks Claude Code, which must be installed and signed in. Asking uses none of the plan.
+- **AI usage** shows the 5-hour and weekly limits of your Claude, Gemini and ChatGPT plans; pick which.
+  Every 10 minutes (40 on battery) it asks Claude Code, the Antigravity CLI (`agy usage`) or Codex, which must be installed
+  and signed in. Asking uses none of the plans.
 - **iPhone battery** shows the level your iPhone last sent, and how long ago. Press **Set it up** under Widgets to get
   an address, then on the iPhone make an automation in Shortcuts: *Charger* or *Battery Level*, *Run Immediately*,
   with the actions *Get Battery Level* and *Get Contents of URL* (the address, then the Battery Level variable).
@@ -48,6 +51,9 @@ Close LittleBigMouse and Wallpaper Engine while using it, or both will move the 
   rest), date, weather with a
   forecast, now playing, Google Calendar, month, note with check boxes, countdown, world clocks, and how much of
   the month and the year is done.
+- **Account** (General): sign in with Google to save your settings and load them again, and to let the iPhone send its
+  battery and health numbers from any network: scan the code there, sign in, and use the address it shows. The numbers
+  and saved settings are kept by your own server ([cloud/](cloud/README.md)); the calendar address never leaves this PC.
 - **Health** shows last night's sleep, today's steps, resting heart rate and HRV from Apple Health, sent by a
   Shortcut on the iPhone to the same address as the battery (see the widget's settings for the steps). Bevel has no
   API, so its own scores can't be shown.

@@ -1,7 +1,7 @@
 //! The background app: tray icon, widgets, and deciding what should be running right now.
 
 use crate::{
-    calendar, claude,
+    calendar, usage,
     cursor::Cursor,
     desktop,
     gpu::effect_look,
@@ -9,7 +9,7 @@ use crate::{
 };
 use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use deskspace_core::{
-    Config, MAIN_CLASS, Monitor, State, Rect as Area, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
+    Config, account, config::Ai, MAIN_CLASS, Monitor, State, Rect as Area, WM_ARRANGE, WM_RELOAD, Wallpaper, WidgetKind,
     config::{Align, Face, Follow, Health, Phone, Position, Style, Tone},
     layout::{Px, Zone},
     light::{Glow, Light, Lighting},
@@ -81,9 +81,12 @@ const WIDGET_CLASS: PCWSTR = w!("DeskSpaceWidget");
 enum News {
     Weather(std::result::Result<Weather, String>),
     Calendar(std::result::Result<calendar::Agenda, String>),
-    Claude(std::result::Result<Limits, String>),
+    /// One plan's limits.
+    Usage(Ai, std::result::Result<Limits, String>),
     Media(Option<media::Media>),
     Phone(phone::Report),
+    /// What the phone sent to the account server.
+    Inbox(account::Inbox),
     Vitals(vitals::Vitals),
     /// The picture on the main monitor and its most striking colour.
     Tone(String, Option<u32>),
@@ -96,14 +99,38 @@ struct Widget {
     align: Align,
 }
 
-/// A widget being dragged on the desktop.
+/// One widget, or several picked ones, being dragged on the desktop.
 struct Drag {
+    /// The one the pointer took hold of.
     hwnd: HWND,
-    /// Where on it the pointer is, from 0 to 1.
+    /// Where the pointer is on the box around them, from 0 to 1.
     grip: [f64; 2],
     held: snap::Held,
+    /// The box around them.
     from: Px,
     at: Px,
+    parts: Vec<Part>,
+}
+
+struct Part {
+    hwnd: HWND,
+    kind: WidgetKind,
+    /// The screen it was on when taken hold of, and whether it is a copy there.
+    was: usize,
+    copy: bool,
+    /// From the box's corner, in pixels at 100 % scaling, so it holds on a screen scaled differently.
+    offset: [f64; 2],
+    at: Px,
+}
+
+/// The box around these, and where each is from its corner.
+fn group(of: &[Px], scale: f32) -> (Px, Vec<[f64; 2]>) {
+    let x = of.iter().map(|p| p.x).min().unwrap_or(0);
+    let y = of.iter().map(|p| p.y).min().unwrap_or(0);
+    let w = of.iter().map(|p| p.x + p.w).max().unwrap_or(0) - x;
+    let h = of.iter().map(|p| p.y + p.h).max().unwrap_or(0) - y;
+    let offsets = of.iter().map(|p| [(p.x - x) as f64 / scale as f64, (p.y - y) as f64 / scale as f64]).collect();
+    (Px { x, y, w: w.max(1), h: h.max(1) }, offsets)
 }
 
 struct App {
@@ -130,6 +157,8 @@ struct App {
     /// The process for which widgets can be dragged on the desktop, or 0.
     arranging: u32,
     drag: Option<Drag>,
+    /// Widgets picked with Ctrl or Shift on the desktop, to drag together.
+    picked: Vec<WidgetKind>,
     painters: Option<Painters>,
     /// The highlight colours they were made with.
     tones: Vec<u32>,
@@ -239,6 +268,7 @@ pub fn run() -> Result<()> {
             widgets: vec![],
             arranging: 0,
             drag: None,
+            picked: vec![],
             painters: None,
             tones: vec![],
             keyboard: None,
@@ -836,8 +866,8 @@ impl App {
     fn place_widgets(&mut self) {
         for (kind, monitor, at) in self.places() {
             let align = self.align(kind, monitor, at);
-            let held = self.drag.as_ref().map(|d| d.hwnd);
-            if let Some(w) = self.widgets.iter_mut().find(|w| w.kind == kind && Some(w.hwnd) != held) {
+            let held = |hwnd| self.drag.as_ref().is_some_and(|d| d.parts.iter().any(|p| p.hwnd == hwnd));
+            if let Some(w) = self.widgets.iter_mut().find(|w| w.kind == kind && w.monitor == monitor && !held(w.hwnd)) {
                 w.monitor = monitor;
                 w.align = align;
                 unsafe {
@@ -868,6 +898,7 @@ impl App {
                     seconds: self.ticking,
                     align: w.align,
                     loose: self.arranging != 0,
+                    picked: self.picked.contains(&w.kind),
                 };
                 let _ = painters.of(w.kind).paint(w.hwnd, w.kind, &self.mons[w.monitor], &scene);
             }
@@ -890,9 +921,14 @@ impl App {
         }
         // On battery everything is looked up a quarter as often.
         let slower = if self.battery { 4 } else { 1 };
-        for (kind, minutes) in [(WidgetKind::Weather, 15), (WidgetKind::Calendar, 5), (WidgetKind::Claude, 10)] {
+        let phoned = [(WidgetKind::Weather, 15), (WidgetKind::Calendar, 5), (WidgetKind::Ai, 10), (WidgetKind::Phone, 10)];
+        for (kind, minutes) in phoned {
             let shows = |kind| self.config.widgets.contains_key(&kind);
-            let shown = shows(kind) || kind == WidgetKind::Calendar && shows(WidgetKind::Month);
+            let shown = match kind {
+                WidgetKind::Calendar => shows(kind) || shows(WidgetKind::Month),
+                WidgetKind::Phone => (shows(kind) || shows(WidgetKind::Health)) && account::signed_in(),
+                _ => shows(kind),
+            };
             if !shown || self.due.get(&kind).is_some_and(|&at| Instant::now() < at) {
                 continue;
             }
@@ -910,7 +946,26 @@ impl App {
                         post.news(News::Calendar(url.and_then(|u| calendar::fetch(&u, now))));
                     });
                 }
-                _ => background(move || post.news(News::Claude(claude::fetch()))),
+                // A failed look is left for the next one.
+                WidgetKind::Phone => background(move || {
+                    if let Ok(inbox) = account::inbox() {
+                        post.news(News::Inbox(inbox));
+                    }
+                }),
+                WidgetKind::Ai => {
+                    for &plan in &self.config.ai {
+                        let post = self.post();
+                        background(move || {
+                            let limits = match plan {
+                                Ai::Claude => usage::claude(),
+                                Ai::Gemini => usage::gemini(),
+                                Ai::Chatgpt => usage::chatgpt(),
+                            };
+                            post.news(News::Usage(plan, limits));
+                        });
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -946,20 +1001,25 @@ impl App {
                 }
                 WidgetKind::Calendar
             }
-            News::Claude(c) => {
+            News::Usage(plan, c) => {
                 // Ask again as soon as a limit has reset.
                 if let Some(wait) = c.as_ref().ok().and_then(|l| l.next_reset()).map(|t| t - Local::now())
                     && let Ok(wait) = (wait + chrono::Duration::seconds(5)).to_std()
-                    && let Some(due) = self.due.get_mut(&WidgetKind::Claude)
+                    && let Some(due) = self.due.get_mut(&WidgetKind::Ai)
                 {
                     *due = (*due).min(Instant::now() + wait);
                 }
                 // A failed look-up leaves the last answer up, until a reset makes it wrong.
                 let holds = |l: &Limits| l.next_reset().is_some_and(|t| t > Local::now());
-                if c.is_ok() || !matches!(&self.data.claude, Some(Ok(l)) if holds(l)) {
-                    self.data.claude = Some(c);
+                let had = match plan {
+                    Ai::Claude => &mut self.data.claude,
+                    Ai::Gemini => &mut self.data.gemini,
+                    Ai::Chatgpt => &mut self.data.chatgpt,
+                };
+                if c.is_ok() || !matches!(had, Some(Ok(l)) if holds(l)) {
+                    *had = Some(c);
                 }
-                WidgetKind::Claude
+                WidgetKind::Ai
             }
             News::Media(m) => {
                 self.data.media = m;
@@ -980,6 +1040,19 @@ impl App {
                 (self.state.phone, self.state.health) = (self.data.phone, self.data.health);
                 let _ = self.state.save();
                 kind
+            }
+            News::Inbox(inbox) => {
+                // The phone may also have reported over this network since.
+                if let Some(p) = inbox.battery.filter(|p| self.data.phone.is_none_or(|old| p.at > old.at)) {
+                    self.data.phone = Some(p);
+                }
+                if let Some(h) = inbox.health.filter(|h| self.data.health.is_none_or(|old| h.at > old.at)) {
+                    self.data.health = Some(h);
+                }
+                (self.state.phone, self.state.health) = (self.data.phone, self.data.health);
+                let _ = self.state.save();
+                self.paint(|k| k == WidgetKind::Health);
+                WidgetKind::Phone
             }
             News::Vitals(v) => {
                 self.data.vitals = Some(v);
@@ -1023,7 +1096,7 @@ impl App {
         let today = Local::now().date_naive();
         let new_day = std::mem::replace(&mut self.day, today) != today;
         self.paint(|k| match k {
-            Clock | Calendar | Claude | Phone | Health | World | Progress => true,
+            Clock | Calendar | Ai | Phone | Health | World | Progress => true,
             Date | Month | Countdown | Habits => new_day,
             _ => false,
         });
@@ -1033,78 +1106,156 @@ impl App {
     fn arrange(&mut self, process: u32) {
         self.arranging = process;
         self.drag = None;
+        self.picked.clear();
         self.place_widgets();
         self.paint_all();
     }
 
-    /// Whether a drag of this widget begins.
-    fn grab(&mut self, hwnd: HWND) -> bool {
-        let (mut r, mut p) = (RECT::default(), POINT::default());
-        if self.arranging == 0 || unsafe { GetWindowRect(hwnd, &mut r).and(GetCursorPos(&mut p)) }.is_err() {
+    /// Whether a drag of this widget begins, or it is picked or left out with Ctrl or Shift.
+    fn grab(&mut self, hwnd: HWND, adding: bool) -> bool {
+        let mut p = POINT::default();
+        if self.arranging == 0 || unsafe { GetCursorPos(&mut p) }.is_err() {
             return false;
         }
-        let from = Px { x: r.left, y: r.top, w: (r.right - r.left).max(1), h: (r.bottom - r.top).max(1) };
+        let Some((kind, monitor)) = self.widgets.iter().find(|w| w.hwnd == hwnd).map(|w| (w.kind, w.monitor)) else {
+            return false;
+        };
+        if adding {
+            match self.picked.iter().position(|&k| k == kind) {
+                Some(i) => drop(self.picked.remove(i)),
+                None => self.picked.push(kind),
+            }
+            self.paint(|k| k == kind);
+            return true;
+        }
+        if !self.picked.contains(&kind) && !self.picked.is_empty() {
+            self.picked.clear();
+            self.paint_all();
+        }
+        // Picked ones on other screens stay where they are.
+        let mut taken = vec![];
+        let mut rects = vec![];
+        for w in &self.widgets {
+            if w.hwnd != hwnd && !(w.monitor == monitor && self.picked.contains(&w.kind) && self.picked.contains(&kind)) {
+                continue;
+            }
+            let mut r = RECT::default();
+            if unsafe { GetWindowRect(w.hwnd, &mut r) }.is_err() {
+                return false;
+            }
+            let copy = w.monitor != place::home(&self.config, &self.mons, w.kind);
+            taken.push((w.hwnd, w.kind, w.monitor, copy));
+            rects.push(Px { x: r.left, y: r.top, w: (r.right - r.left).max(1), h: (r.bottom - r.top).max(1) });
+        }
+        let (from, offsets) = group(&rects, self.mons[monitor].scale);
         let grip = [(p.x - from.x) as f64 / from.w as f64, (p.y - from.y) as f64 / from.h as f64];
-        self.drag = Some(Drag { hwnd, grip, held: snap::Held::new(area(from)), from, at: from });
+        let parts = taken.into_iter().zip(offsets).zip(rects)
+            .map(|(((hwnd, kind, was, copy), offset), at)| Part { hwnd, kind, was, copy, offset, at })
+            .collect();
+        self.drag = Some(Drag { hwnd, grip, held: snap::Held::new(area(from)), from, at: from, parts });
         true
     }
 
     /// Moves what is being dragged to the pointer, on the screen that is on.
     fn drag_to(&mut self, (x, y): (i32, i32)) {
         let Some(d) = &self.drag else { return };
-        let Some(i) = self.widgets.iter().position(|w| w.hwnd == d.hwnd) else { return };
-        let kind = self.widgets[i].kind;
-        let on = self.mons.iter().position(|m| m.px.contains((x, y))).unwrap_or(self.widgets[i].monitor);
+        let Some(lead) = self.widgets.iter().find(|w| w.hwnd == d.hwnd) else { return };
+        let on = self.mons.iter().position(|m| m.px.contains((x, y))).unwrap_or(lead.monitor);
         let m = &self.mons[on];
-        let (w, h) = widgets::size(&self.config, kind, &self.data, m);
-        let (all, k) = (area(m.px), place::scale(&self.config, kind, m));
-        let (w, h) = ((w * k).round() as f64, (h * k).round() as f64);
+        let all = area(m.px);
+        // Each one's place in the box and its size, on this screen.
+        let parts: Vec<_> = d.parts.iter().map(|p| {
+            let (w, h) = widgets::size(&self.config, p.kind, &self.data, m);
+            let k = place::scale(&self.config, p.kind, m);
+            let [left, top] = p.offset.map(|o| (o * m.scale as f64).round());
+            (p.kind, left, top, (w * k).round() as f64, (h * k).round() as f64, p.hwnd)
+        }).collect();
+        let w = parts.iter().map(|p| p.1 + p.3).fold(0.0, f64::max);
+        let h = parts.iter().map(|p| p.2 + p.4).fold(0.0, f64::max);
         let inside = |at: Area| Area {
-            x: at.x.clamp(all.x, (all.right() - w).max(all.x)),
-            y: at.y.clamp(all.y, (all.bottom() - h).max(all.y)),
+            x: at.x.clamp(all.x, (all.right() - at.w).max(all.x)),
+            y: at.y.clamp(all.y, (all.bottom() - at.h).max(all.y)),
             ..at
         };
         let mut at = inside(Area { x: x as f64 - d.grip[0] * w, y: y as f64 - d.grip[1] * h, w, h });
         if self.config.snap {
-            let others = self.places().into_iter().filter(|o| o.0 != kind && o.1 == on).map(|o| area(o.2));
+            let others = self.places().into_iter()
+                .filter(|o| o.1 == on && !parts.iter().any(|p| p.0 == o.0))
+                .map(|o| area(o.2));
             at = inside(d.held.snap(at, &snap::on_screen(&all, others, m.scale), (8.0 * m.scale) as f64).0);
         }
         let at = Px { x: at.x.round() as i32, y: at.y.round() as i32, w: w as i32, h: h as i32 };
-        let align = self.align(kind, on, at);
-        let (hwnd, widget) = (d.hwnd, &mut self.widgets[i]);
-        let changed = (widget.monitor, widget.align) != (on, align);
-        (widget.monitor, widget.align) = (on, align);
+        for (kind, left, top, w, h, hwnd) in parts {
+            // A box wider than a smaller screen would leave some past its edge.
+            let own = inside(Area { x: at.x as f64 + left, y: at.y as f64 + top, w, h });
+            let own = Px { x: own.x.round() as i32, y: own.y.round() as i32, w: w as i32, h: h as i32 };
+            let align = self.align(kind, on, own);
+            let Some(widget) = self.widgets.iter_mut().find(|w| w.hwnd == hwnd) else { continue };
+            let changed = (widget.monitor, widget.align) != (on, align);
+            (widget.monitor, widget.align) = (on, align);
+            if let Some(p) = self.drag.as_mut().and_then(|d| d.parts.iter_mut().find(|p| p.hwnd == hwnd)) {
+                p.at = own;
+            }
+            unsafe {
+                let _ = SetWindowPos(hwnd, None, own.x, own.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            if changed {
+                self.paint(|k| k == kind);
+            }
+        }
         if let Some(d) = &mut self.drag {
             d.at = at;
         }
-        unsafe {
-            let _ = SetWindowPos(hwnd, None, at.x, at.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        if changed {
-            self.paint(|k| k == kind);
-        }
     }
 
-    /// Keeps a dragged widget where it is now. This is the only time the app writes the settings; the window that let
-    /// widgets loose takes them in.
+    /// Keeps dragged widgets where they are now. This is the only time the app writes the settings; the window that
+    /// let widgets loose takes them in.
     fn drop_widget(&mut self) {
         let Some(d) = self.drag.take() else { return };
-        let Some(w) = self.widgets.iter().find(|w| w.hwnd == d.hwnd) else { return };
         if (d.at.x, d.at.y) == (d.from.x, d.from.y) {
+            // A plain click lets the picked ones go.
+            if !self.picked.is_empty() {
+                self.picked.clear();
+                self.paint_all();
+            }
             return;
         }
-        let (kind, m) = (w.kind, &self.mons[w.monitor]);
-        let [x, y] = [(d.at.x - m.px.x) as f64 / m.px.w as f64, (d.at.y - m.px.y) as f64 / m.px.h as f64];
         // Not from `self.config`, which has the wallpaper whose turn it is.
         let mut config = Config::load();
-        config.widgets.insert(kind, Some(m.key.clone()));
-        config.places.insert(kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y });
+        for p in &d.parts {
+            let Some(w) = self.widgets.iter().find(|w| w.hwnd == p.hwnd) else { continue };
+            let m = &self.mons[w.monitor];
+            let [x, y] = [(p.at.x - m.px.x) as f64 / m.px.w as f64, (p.at.y - m.px.y) as f64 / m.px.h as f64];
+            if p.copy {
+                // One dragged onto the widget's own screen becomes one with it.
+                let own = place::home(&config, &self.mons, p.kind) == w.monitor;
+                let spots = config.copies.entry(p.kind).or_default();
+                spots.remove(&self.mons[p.was].key);
+                if !own {
+                    spots.insert(m.key.clone(), [x, y]);
+                }
+            } else {
+                config.widgets.insert(p.kind, Some(m.key.clone()));
+                config.places.insert(p.kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y });
+                config.copies.entry(p.kind).or_default().remove(&m.key);
+            }
+        }
         if config.save().is_ok() {
             self.post().send(WM_RELOAD);
         } else {
-            self.place_widgets(); // back to where it will be after a restart
-            self.paint_all();
+            self.put_back(&d);
         }
+    }
+
+    /// Back to where each was before this drag.
+    fn put_back(&mut self, d: &Drag) {
+        for p in &d.parts {
+            if let Some(w) = self.widgets.iter_mut().find(|w| w.hwnd == p.hwnd) {
+                w.monitor = p.was;
+            }
+        }
+        self.place_widgets();
+        self.paint_all();
     }
 
     fn clicked(&mut self, hwnd: HWND, at: LPARAM) {
@@ -1408,7 +1559,8 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
     unsafe {
         match msg {
             WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-            WM_LBUTTONDOWN if with_app(|a| a.grab(hwnd)).unwrap_or(false) => {
+            // 0x4 is Shift held, 0x8 Ctrl.
+            WM_LBUTTONDOWN if with_app(|a| a.grab(hwnd, w.0 & 0xC != 0)).unwrap_or(false) => {
                 SetCapture(hwnd);
                 return LRESULT(0);
             }
@@ -1424,9 +1576,8 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             // Taken away in the middle of a drag: back to where it was.
             WM_CAPTURECHANGED => drop(with_app(|a| {
-                if a.drag.take().is_some() {
-                    a.place_widgets();
-                    a.paint_all();
+                if let Some(d) = a.drag.take() {
+                    a.put_back(&d);
                 }
             })),
             WM_SETCURSOR if with_app(|a| a.arranging != 0).unwrap_or(false) => {
@@ -1471,6 +1622,14 @@ mod tests {
         assert_eq!(night_turn(noon, at(19, 13, 0), ts(at(19, 12, 0))), (ts(at(19, 13, 0)), Some(false)));
         assert_eq!(night_turn(None, at(19, 3, 0), ts(at(18, 23, 0))), (None, None));
         assert_eq!(night_turn(Some((60, 60)), at(19, 3, 0), None), (None, None));
+    }
+
+    #[test]
+    fn picked_widgets_keep_their_places_in_the_group() {
+        let px = |x, y, w, h| Px { x, y, w, h };
+        let (around, offsets) = group(&[px(300, 100, 100, 50), px(100, 200, 40, 40)], 2.0);
+        assert_eq!((around.x, around.y, around.w, around.h), (100, 100, 300, 140));
+        assert_eq!(offsets, [[100.0, 0.0], [0.0, 50.0]]);
     }
 
     #[test]

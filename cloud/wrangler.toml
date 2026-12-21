@@ -1,0 +1,13 @@
+name = "deskspace"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+# No request logs: addresses carry the phone's key.
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "deskspace"
+database_id = "00000000-0000-0000-0000-000000000000"

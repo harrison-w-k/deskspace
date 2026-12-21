@@ -1,11 +1,11 @@
 use crate::{Settings, Tab, arrows, dress, find, snap, ui};
 use deskspace_core::{
     Rect as Mm, WidgetKind,
-    config::{Countdown, Face, Habit, PHONE_PORT, Position, Vital, WorldClock},
+    config::{Countdown, Face, Habit, PHONE_PORT, Position, Ai, Vital, WorldClock},
     place, secret,
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, DragValue, FontId, Frame, Layout, Margin, Rect, RichText, Role, Sense, Stroke, StrokeKind, TextEdit,
+    self, Align, Align2, Color32, DragValue, FontId, Frame, Layout, Margin, Rect, Role, Sense, Stroke, StrokeKind, TextEdit,
     Ui, UiBuilder, WidgetInfo, vec2,
 };
 
@@ -36,7 +36,7 @@ fn icon(kind: WidgetKind) -> &'static str {
         WidgetKind::Media => "\u{E8D6}",
         WidgetKind::Visualizer => "\u{E9E9}",
         WidgetKind::Weather => "\u{E706}",
-        WidgetKind::Claude => "\u{E9D2}",
+        WidgetKind::Ai => "\u{E9D2}",
         WidgetKind::Vitals => "\u{E950}",
         WidgetKind::Phone => "\u{E8EA}",
         WidgetKind::Health => "\u{E95E}",
@@ -65,11 +65,14 @@ impl Settings {
             ui.add_space(4.0);
         }
         self.arrange(ui);
+        if self.mons.len() > 1 {
+            self.clipboard(ui);
+        }
         ui.add_space(14.0);
         self.selection(ui);
         ui.add_space(14.0);
         ui::card(ui, "", "", |ui| {
-            let help = if self.loose { "Drag them there now. Press Done to lock them again" } else { "Lets you drag them there until you press Done" };
+            let help = if self.loose { "Drag them there now; Ctrl or Shift-click picks several to drag together. Press Done to lock them again" } else { "Lets you drag them there until you press Done" };
             ui::row(ui, "Move them on the desktop", help, |ui| {
                 if self.loose && ui::main_button(ui, "Done").clicked() {
                     self.set_loose(false);
@@ -129,7 +132,9 @@ impl Settings {
         let all = Mm { x: 0.0, y: 0.0, w: m.px.w as f64, h: m.px.h as f64 };
         let mut moved = None;
         let mut on = [None, None];
-        for &(kind, px) in &here {
+        let home = |kind| place::home(&self.config, &self.mons, kind);
+        let homes: Vec<usize> = here.iter().map(|w| home(w.0)).collect();
+        for (&(kind, px), &own) in here.iter().zip(&homes) {
             let rect = Rect::from_min_size(area.min + vec2(px.x as f32, px.y as f32) * k, vec2(px.w as f32, px.h as f32) * k);
             let r = ui.interact(rect, ui.scope_id().with(("widget", kind.label())), Sense::click_and_drag());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, kind.label()));
@@ -180,13 +185,89 @@ impl Settings {
                 continue;
             }
             let (x, y) = (at.x / all.w, at.y / all.h);
-            moved = Some((kind, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y }));
+            moved = Some((kind, own == self.picked, Position { assigned: Some(m.key.clone()), monitor: m.key.clone(), x, y }));
         }
         let [x, y] = on;
         snap::draw(&paint, x.map(|x| area.min.x + x as f32 * k), y.map(|y| area.min.y + y as f32 * k), ui::accent(ui));
-        if let Some((kind, place)) = moved {
-            self.config.widgets.insert(kind, place.assigned.clone());
-            self.config.places.insert(kind, place);
+        match moved {
+            Some((kind, true, place)) => {
+                self.config.widgets.insert(kind, place.assigned.clone());
+                self.config.places.insert(kind, place);
+            }
+            Some((kind, false, place)) => drop(self.config.copies.entry(kind).or_default().insert(place.monitor, [place.x, place.y])),
+            None => {}
+        }
+    }
+
+    /// What Copy and Remove act on: the picked ones, or else the one that is open.
+    fn chosen_widgets(&self) -> Vec<WidgetKind> {
+        if self.selected.is_empty() { self.open.into_iter().collect() } else { self.selected.iter().copied().collect() }
+    }
+
+    /// Remembers these widgets and where they are on the screen shown, to paste on another.
+    fn copy_widgets(&mut self, ctx: &egui::Context) {
+        let m = &self.mons[self.picked];
+        let chosen = self.chosen_widgets();
+        let here: Vec<_> = place::widgets(&self.config, &self.mons, |kind, m| place::full_size(&self.config, kind, m))
+            .into_iter()
+            .filter(|w| w.1 == self.picked && chosen.contains(&w.0))
+            .map(|(kind, _, at)| (kind, [(at.x - m.px.x) as f64 / m.px.w as f64, (at.y - m.px.y) as f64 / m.px.h as f64]))
+            .collect();
+        if here.is_empty() {
+            return;
+        }
+        // Something on the clipboard is what makes Ctrl+V arrive.
+        ctx.copy_text(here.iter().map(|w| w.0.label()).collect::<Vec<_>>().join(", "));
+        self.clip = here;
+    }
+
+    /// Shows the copied widgets on this screen too.
+    fn paste_widgets(&mut self) {
+        let key = self.mons[self.picked].key.clone();
+        for (kind, at) in self.clip.clone() {
+            if self.config.widgets.contains_key(&kind) && place::home(&self.config, &self.mons, kind) != self.picked {
+                self.config.copies.entry(kind).or_default().entry(key.clone()).or_insert(at);
+            }
+        }
+    }
+
+    fn remove_copies(&mut self) {
+        let key = self.mons[self.picked].key.clone();
+        for kind in self.chosen_widgets() {
+            if let Some(spots) = self.config.copies.get_mut(&kind) {
+                spots.remove(&key);
+            }
+        }
+    }
+
+    /// Copy, paste and remove, by button or key.
+    fn clipboard(&mut self, ui: &mut Ui) {
+        // A text box with the keyboard keeps its own.
+        let (mut copy, mut paste, mut remove) = (false, false, false);
+        if ui.memory(|m| m.focused().is_none()) {
+            ui.input(|i| {
+                copy = i.events.iter().any(|e| matches!(e, egui::Event::Copy));
+                paste = i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+                remove = i.key_pressed(egui::Key::Delete);
+            });
+        }
+        let key = &self.mons[self.picked].key;
+        let has_copy = self.chosen_widgets().iter().any(|k| self.config.copies.get(k).is_some_and(|s| s.contains_key(key)));
+        let (any, ready) = (!self.chosen_widgets().is_empty(), !self.clip.is_empty());
+        ui.horizontal(|ui| {
+            copy |= ui.add_enabled_ui(any, |ui| ui::button(ui, "\u{E8C8}", "Copy").on_hover_text("Ctrl+C")).inner.clicked();
+            paste |= ui.add_enabled_ui(ready, |ui| ui::button(ui, "\u{E77F}", "Paste here").on_hover_text("Ctrl+V")).inner.clicked();
+            remove |= ui.add_enabled_ui(has_copy, |ui| ui::button(ui, "\u{E74D}", "Remove copy").on_hover_text("Delete")).inner.clicked();
+        });
+        ui::quiet(ui, "To show a widget on two screens: click it, Copy, choose the other screen above, Paste.");
+        if copy {
+            self.copy_widgets(ui.ctx());
+        }
+        if paste {
+            self.paste_widgets();
+        }
+        if remove {
+            self.remove_copies();
         }
     }
 
@@ -337,8 +418,17 @@ impl Settings {
                     }
                 });
             }
-            WidgetKind::Claude => {
-                ui::quiet(ui, "Your plan's limits and when they reset. Needs Claude Code, installed and signed in.");
+            WidgetKind::Ai => {
+                ui.label("Show");
+                ui.horizontal_wrapped(|ui| {
+                    for plan in Ai::ALL {
+                        let on = self.config.ai.contains(&plan);
+                        if ui::chip(ui, plan.label(), on).clicked() {
+                            if on { self.config.ai.remove(&plan) } else { self.config.ai.insert(plan) };
+                        }
+                    }
+                });
+                ui::quiet(ui, "Your plans' limits and when they reset. Claude needs Claude Code, Gemini the Antigravity CLI (agy) and ChatGPT the Codex CLI, each installed and signed in.");
             }
             WidgetKind::Phone => self.phone(ui, false),
             WidgetKind::Health => self.phone(ui, true),
@@ -562,7 +652,8 @@ impl Settings {
 
     /// The battery and health widgets share the phone's key and addresses.
     fn phone(&mut self, ui: &mut Ui, health: bool) {
-        let Some(key) = &self.config.phone else {
+        let account = self.account.me.as_ref().map(|me| me.phone.clone());
+        if self.config.phone.is_none() && account.is_none() {
             ui::quiet(
                 ui,
                 if health {
@@ -575,26 +666,32 @@ impl Settings {
             if ui::main_button(ui, "Set it up").clicked() {
                 self.config.phone = secret::new_key();
             }
+            ui::quiet(ui, "Or sign in under General, and it works from any network.");
             return;
-        };
-        let name = std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase() + ".local";
-        let (tailscale, network) = crate::system::addresses();
-        let anywhere = tailscale.is_some();
-        for (label, host) in [("Over Tailscale", tailscale), ("Same Wi-Fi", Some(name)), ("Same Wi-Fi, by number", network)] {
-            let Some(host) = host else { continue };
-            let end = if health { "health?sleep=&steps=&rest=&hrv=" } else { "" };
-            let address = format!("http://{host}:{PHONE_PORT}/{key}/{end}");
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - 100.0).max(100.0));
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui::quiet(ui, label);
-                    ui.add(egui::Label::new(RichText::new(&address).monospace().color(ui::accent(ui))).truncate());
-                });
-                if ui::button(ui, "\u{E8C8}", "Copy").clicked() {
-                    ui.ctx().copy_text(address);
-                }
-            });
+        }
+        let end = if health { "health?sleep=&steps=&rest=&hrv=" } else { "" };
+        let mut addresses: Vec<(&str, String)> = account.map(|a| ("From any network", format!("{a}/{end}"))).into_iter().collect();
+        let mut anywhere = !addresses.is_empty();
+        if let Some(key) = &self.config.phone {
+            let name = std::env::var("COMPUTERNAME").unwrap_or_default().to_lowercase() + ".local";
+            let (tailscale, network) = crate::system::addresses();
+            anywhere |= tailscale.is_some();
+            for (label, host) in [("Over Tailscale", tailscale), ("Same Wi-Fi", Some(name)), ("Same Wi-Fi, by number", network)] {
+                let Some(host) = host else { continue };
+                addresses.push((label, format!("http://{host}:{PHONE_PORT}/{key}/{end}")));
+            }
+        }
+        self.phone_route = self.phone_route.min(addresses.len().saturating_sub(1));
+        let routes: Vec<(usize, &str)> = addresses.iter().enumerate().map(|(i, a)| (i, a.0)).collect();
+        if routes.len() > 1 {
+            ui::choose(ui, &mut self.phone_route, &routes);
+        }
+        if let Some((_, address)) = addresses.get(self.phone_route) {
+            ui::quiet(ui, "Scan with the iPhone's camera, then copy the address from Safari into your Shortcut.");
+            ui::qr(ui, address);
+            if ui::button(ui, "\u{E8C8}", "Copy address").clicked() {
+                ui.ctx().copy_text(address.clone());
+            }
         }
         if health {
             ui::quiet(

@@ -1,4 +1,4 @@
-//! A small HTTPS GET through Windows' own HTTP stack.
+//! Small HTTPS requests through Windows' own HTTP stack.
 
 use std::ffi::c_void;
 use windows::{Win32::Networking::WinHttp::*, core::HSTRING};
@@ -20,6 +20,11 @@ fn open(h: *mut c_void) -> Result<Handle, String> {
 
 /// Errors never contain the address: calendar addresses are secrets.
 pub fn get(url: &str) -> Result<Vec<u8>, String> {
+    send("GET", url, None, None)
+}
+
+/// A request with an account's token or something to say.
+pub fn send(method: &str, url: &str, token: Option<&str>, body: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let rest = url.strip_prefix("https://").ok_or("the address must start with https://")?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     if host.is_empty() || host.contains(['@', ':']) || url.contains(char::is_whitespace) {
@@ -38,14 +43,16 @@ pub fn get(url: &str) -> Result<Vec<u8>, String> {
         let server = open(WinHttpConnect(session.0, &HSTRING::from(host), INTERNET_DEFAULT_HTTPS_PORT as u16, 0))?;
         let request = open(WinHttpOpenRequest(
             server.0,
-            &HSTRING::from("GET"),
+            &HSTRING::from(method),
             &HSTRING::from(format!("/{path}")),
             None,
             None,
             std::ptr::null(),
             WINHTTP_FLAG_SECURE,
         ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(offline)?;
+        let headers: Option<Vec<u16>> = token.map(|t| format!("Authorization: Bearer {t}").encode_utf16().collect());
+        let length = body.map_or(0, |b| b.len() as u32);
+        WinHttpSendRequest(request.0, headers.as_deref(), body.map(|b| b.as_ptr().cast()), length, length, 0).map_err(offline)?;
         WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(offline)?;
         let (mut status, mut len) = (0u32, 4u32);
         WinHttpQueryHeaders(

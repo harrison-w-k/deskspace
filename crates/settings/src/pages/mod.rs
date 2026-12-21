@@ -1,5 +1,6 @@
 //! One file for each page. Each adds its part to `Settings`.
 
+pub mod account;
 mod colors;
 mod general;
 mod lighting;

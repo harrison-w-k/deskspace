@@ -23,7 +23,7 @@ pub fn full_size(config: &Config, kind: WidgetKind, m: &Monitor) -> (f32, f32) {
         WidgetKind::Weather => (300.0, if config.forecast { 188.0 } else { 84.0 }),
         WidgetKind::Media => (300.0, 88.0),
         WidgetKind::Visualizer => (m.px.w as f32 / m.scale * config.sound.width, config.sound.height),
-        WidgetKind::Claude => (300.0, 124.0),
+        WidgetKind::Ai => (300.0, 16.0 + 108.0 * config.ai.len().max(1) as f32),
         WidgetKind::Vitals => (300.0, 13.0 + 37.0 * config.vitals.len().max(1) as f32),
         WidgetKind::Phone => (300.0, 70.0),
         WidgetKind::Health => (300.0, 96.0),
@@ -129,6 +129,14 @@ pub fn chosen(config: &Config, kind: WidgetKind) -> Option<&Position> {
     config.places.get(&kind).filter(|p| p.assigned == *assigned)
 }
 
+/// The screen the widget itself is on, as opposed to its copies.
+pub fn home(config: &Config, mons: &[Monitor], kind: WidgetKind) -> usize {
+    let find = |key: &String| mons.iter().position(|m| m.key == *key);
+    let primary = mons.iter().position(|m| m.primary).unwrap_or(0);
+    let assigned = config.widgets.get(&kind).and_then(|a| a.as_ref());
+    chosen(config, kind).and_then(|p| find(&p.monitor)).or_else(|| assigned.and_then(find)).unwrap_or(primary)
+}
+
 /// Each shown widget, the monitor it is on and its place there, in pixels: where it was put, or in a column
 /// down the right side, around those that were put there, and then in another column beside it.
 pub fn widgets(
@@ -139,7 +147,6 @@ pub fn widgets(
     if mons.is_empty() {
         return vec![];
     }
-    let primary = mons.iter().position(|m| m.primary).unwrap_or(0);
     let find = |key: &String| mons.iter().position(|m| m.key == *key);
     let inside = |m: &Monitor, x: i32, y: i32, (w, h): (i32, i32)| Px {
         x: x.clamp(m.px.x, (m.px.right() - w).max(m.px.x)),
@@ -155,9 +162,9 @@ pub fn widgets(
     let mut all: Vec<_> = config
         .widgets
         .iter()
-        .map(|(&kind, assigned)| {
+        .map(|(&kind, _)| {
             let put = chosen(config, kind).and_then(|p| Some((find(&p.monitor)?, p)));
-            let on = put.map(|p| p.0).or_else(|| assigned.as_ref().and_then(find)).unwrap_or(primary);
+            let on = home(config, mons, kind);
             let m = &mons[on];
             let (w, h) = sized(kind, m);
             let at = match put {
@@ -169,6 +176,19 @@ pub fn widgets(
             (kind, on, at.map(|(x, y)| inside(m, x, y, (w, h))))
         })
         .collect();
+    // Copies have places of their own too. One each screen: none where the widget itself is.
+    for (&kind, spots) in &config.copies {
+        if !config.widgets.contains_key(&kind) {
+            continue;
+        }
+        for (key, [x, y]) in spots {
+            let Some(on) = find(key).filter(|&on| on != home(config, mons, kind)) else { continue };
+            let m = &mons[on];
+            let (w, h) = sized(kind, m);
+            let (x, y) = (m.px.x + (x * m.px.w as f64).round() as i32, m.px.y + (y * m.px.h as f64).round() as i32);
+            all.push((kind, on, Some(inside(m, x, y, (w, h)))));
+        }
+    }
     for i in 0..all.len() {
         let (kind, on, None) = all[i] else { continue };
         let m = &mons[on];
@@ -202,6 +222,22 @@ pub fn widgets(
 mod tests {
     use super::*;
     use crate::Rect;
+
+    #[test]
+    fn copies_show_on_other_screens_only() {
+        let screen = |key: &str, x, primary| Monitor {
+            key: key.into(), name: key.into(), path: key.into(), px: Px { x, y: 0, w: 1000, h: 800 },
+            mm: Rect { x: 0.0, y: 0.0, w: 500.0, h: 400.0 }, angle: Default::default(), primary, scale: 1.0,
+        };
+        let mons = [screen("a", 0, true), screen("b", 1000, false)];
+        let mut c = Config::default();
+        c.widgets = [(WidgetKind::Clock, None)].into();
+        c.copies.insert(WidgetKind::Clock, [("a".to_string(), [0.5, 0.5]), ("b".to_string(), [0.1, 0.25]), ("gone".to_string(), [0.0, 0.0])].into());
+        c.copies.insert(WidgetKind::Date, [("b".to_string(), [0.0, 0.0])].into());
+        let got = widgets(&c, &mons, |_, _| (100.0, 50.0));
+        assert_eq!(got.iter().map(|w| (w.0, w.1)).collect::<Vec<_>>(), [(WidgetKind::Clock, 0), (WidgetKind::Clock, 1)]);
+        assert_eq!((got[1].2.x, got[1].2.y), (1100, 200));
+    }
 
     #[test]
     fn a_dashboard_fits_on_a_laptop_screen_without_overlaps() {

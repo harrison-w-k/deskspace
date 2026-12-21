@@ -19,7 +19,7 @@ pub struct Agenda {
 }
 
 pub fn fetch(url: &str, now: DateTime<Local>) -> Result<Agenda, String> {
-    let body = http::get(url)?;
+    let body = http::get(url).map_err(|e| if e.ends_with(" 404") { "Google rejects the address".into() } else { e })?;
     if body.trim_ascii_start().starts_with(b"{") {
         parse_script(&body, now)
     } else {

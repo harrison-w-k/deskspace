@@ -95,6 +95,10 @@ fn answer(mut stream: TcpStream, key: &str) -> io::Result<Option<Report>> {
     let (status, text) = match &report {
         Some(Report::Battery(level)) => ("200 OK", format!("DeskSpace got {level}%")),
         Some(Report::Health(_)) => ("200 OK", "DeskSpace got your health numbers".into()),
+        // Opened by hand, say from the QR code: the address is right, there is just nothing in it yet.
+        None if request.strip_prefix("GET /").and_then(|r| r.strip_prefix(key)).is_some_and(|r| r.starts_with('/')) => {
+            ("200 OK", "DeskSpace is listening. Copy this address from Safari into your Shortcut and fill in the numbers.".into())
+        }
         None => ("404 Not Found", "Not found".into()),
     };
     // The level counts even if the phone has already hung up.

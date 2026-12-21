@@ -56,6 +56,7 @@ impl Settings {
                 self.error = Some("Couldn't change the startup setting".into());
             }
         });
+        self.account_card(ui);
         ui::card(ui, "Keys", "", |ui| {
             let all: [(&str, &[&str]); 2] =
                 [("Goodnight, on and off", &["Ctrl", "Alt", "G"]), ("Line up the cursor, on and off", &["Ctrl", "Alt", "Shift", "M"])];
@@ -68,7 +69,7 @@ impl Settings {
                 ui.label(RichText::new("DeskSpace").font(ui::strong(15.5)));
                 ui::quiet(ui, env!("CARGO_PKG_VERSION"));
             });
-            ui::quiet(ui, "Closing this window leaves DeskSpace running in the tray. Settings are kept on this PC only.");
+            ui::quiet(ui, "Closing this window leaves DeskSpace running in the tray. Settings stay on this PC unless you save them to your account.");
         });
     }
 }

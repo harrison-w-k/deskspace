@@ -790,6 +790,10 @@ impl App {
                 )
             };
             if let Ok(hwnd) = made {
+                if self.config.in_front {
+                    // Later moves pass NOZORDER, so this stays.
+                    let _ = unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                }
                 self.widgets.push(Widget { kind, hwnd, monitor, align: self.align(kind, monitor, at) });
             }
         }

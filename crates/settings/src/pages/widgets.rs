@@ -95,6 +95,8 @@ impl Settings {
         });
         ui::card(ui, "Shown on the desktop", "", |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
+            let help = "Stay above other windows, so they show over a YouTube video. They take clicks there too.";
+            ui::row(ui, "In front of other windows", help, |ui| ui::toggle(ui, &mut self.config.in_front, "In front of other windows"));
             for kind in WidgetKind::ALL {
                 ui.push_id(kind.label(), |ui| self.widget(ui, kind));
             }

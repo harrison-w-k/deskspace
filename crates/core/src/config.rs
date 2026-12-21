@@ -550,6 +550,8 @@ pub struct Config {
     pub cursor: bool,
     /// Widgets and screens line up with what is near while they are dragged in the settings.
     pub snap: bool,
+    /// Widgets stay above other windows, so they show over a video. They take clicks there too.
+    pub in_front: bool,
     /// Monitor set -> monitor -> its place in the room, in millimetres.
     pub layouts: BTreeMap<String, BTreeMap<String, Rect>>,
     /// Monitor -> how it is turned.
@@ -627,6 +629,7 @@ impl Default for Config {
         Self {
             cursor: true,
             snap: true,
+            in_front: false,
             layouts: BTreeMap::new(),
             angles: BTreeMap::new(),
             wallpaper: Wallpaper::Windows,

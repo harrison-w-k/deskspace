@@ -59,11 +59,14 @@ impl Settings {
 
     pub fn widgets(&mut self, ui: &mut Ui) {
         ui::header(ui, "Widgets", "Drag them to where they belong, or click one and nudge it with the arrow keys (Shift for larger steps).");
+        self.history(ui);
         if self.mons.len() > 1 {
             self.pick_screen(ui);
             ui.add_space(4.0);
         }
         self.arrange(ui);
+        ui.add_space(14.0);
+        self.selection(ui);
         ui.add_space(14.0);
         ui::card(ui, "", "", |ui| {
             let help = if self.loose { "Drag them there now. Press Done to lock them again" } else { "Lets you drag them there until you press Done" };
@@ -133,10 +136,19 @@ impl Settings {
             sample.config.aligns.insert(kind, place::align(&self.config, kind, (px.x + px.w / 2.0) / all.w));
             self.paint_sample(ui, &format!("widget {}", kind.label()), rect, sample);
             let held = r.dragged() || r.hovered() || r.has_focus();
-            let edge = if held || self.open == Some(kind) { Stroke::new(1.5, ui::accent(ui)) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
+            let picked = self.selected.contains(&kind);
+            let edge = if picked { Stroke::new(2.5, ui::accent(ui)) } else if held || self.open == Some(kind) { Stroke::new(1.5, ui::accent(ui)) } else { Stroke::new(1.0, Color32::from_white_alpha(22)) };
             paint.rect_stroke(rect, 5.0, edge, StrokeKind::Inside);
             if r.clicked() {
-                self.open = Some(kind);
+                // Ctrl or Shift adds to the picked widgets; a plain click opens just this one.
+                if ui.input(|i| i.modifiers.ctrl || i.modifiers.shift) {
+                    if !self.selected.remove(&kind) {
+                        self.selected.insert(kind);
+                    }
+                } else {
+                    self.open = Some(kind);
+                    self.selected.clear();
+                }
             }
             if r.hovered() && !r.dragged() {
                 r.clone().on_hover_text(kind.label());
@@ -173,6 +185,78 @@ impl Settings {
         if let Some((kind, place)) = moved {
             self.config.widgets.insert(kind, place.assigned.clone());
             self.config.places.insert(kind, place);
+        }
+    }
+
+    fn history(&mut self, ui: &mut Ui) {
+        let (can_undo, can_redo) = (!self.undo.is_empty(), !self.redo.is_empty());
+        ui.horizontal(|ui| {
+            if ui.add_enabled_ui(can_undo, |ui| ui::button(ui, "\u{E7A7}", "Undo").on_hover_text("Ctrl+Z")).inner.clicked() && self.undo_step() {
+                self.save();
+            }
+            if ui.add_enabled_ui(can_redo, |ui| ui::button(ui, "\u{E7A6}", "Redo").on_hover_text("Ctrl+Y")).inner.clicked() && self.redo_step() {
+                self.save();
+            }
+        });
+    }
+
+    /// The picked widgets, changed all at once: moved to another screen, sized, aligned, or turned on and off.
+    fn selection(&mut self, ui: &mut Ui) {
+        if self.selected.is_empty() {
+            ui::quiet(ui, "Ctrl-click or Shift-click several widgets on the screen to change them all at once.");
+            return;
+        }
+        let kinds: Vec<WidgetKind> = self.selected.iter().copied().collect();
+        let title = format!("{} picked", kinds.len());
+        ui::card(ui, &title, "Each change applies to every widget picked.", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for m in self.mons.clone() {
+                    if ui::button(ui, "", &format!("Move to {}", m.name)).clicked() {
+                        self.move_selected(&m.key);
+                    }
+                }
+                if ui::button(ui, "", "Turn on").clicked() {
+                    for kind in &kinds {
+                        self.config.widgets.entry(*kind).or_insert(None);
+                    }
+                }
+                if ui::button(ui, "", "Turn off").clicked() {
+                    for kind in &kinds {
+                        self.config.widgets.remove(kind);
+                    }
+                }
+                if ui::button(ui, "", "Clear selection").clicked() {
+                    self.selected.clear();
+                }
+            });
+            // Shows the first one's value; a change sets them all to it.
+            let mut size = kinds.iter().find_map(|k| self.config.sizes.get(k).copied()).unwrap_or(1.0);
+            if ui::row(ui, "Size", "", |ui| ui::percent(ui, &mut size, 50.0..=250.0)).changed() {
+                for kind in &kinds {
+                    if size == 1.0 { self.config.sizes.remove(kind) } else { self.config.sizes.insert(*kind, size) };
+                }
+            }
+            let mut align = kinds.iter().find_map(|k| self.config.aligns.get(k).copied()).unwrap_or_default();
+            let options = [
+                (deskspace_core::config::Align::Left, "Left"),
+                (deskspace_core::config::Align::Center, "Center"),
+                (deskspace_core::config::Align::Right, "Right"),
+            ];
+            if ui::row(ui, "Alignment", "", |ui| ui::choose(ui, &mut align, &options)) {
+                for kind in &kinds {
+                    self.config.aligns.insert(*kind, align);
+                }
+            }
+        });
+    }
+
+    /// Moves the picked widgets to a screen, keeping where each one was on its screen.
+    fn move_selected(&mut self, key: &str) {
+        for kind in self.selected.clone() {
+            self.config.widgets.insert(kind, Some(key.to_string()));
+            if let Some(p) = self.config.places.get_mut(&kind) {
+                (p.assigned, p.monitor) = (Some(key.to_string()), key.to_string());
+            }
         }
     }
 
@@ -640,5 +724,19 @@ mod tests {
         frame(&mut s, vec![button(left, false)]);
         let now = place::widgets(&s.config, &s.mons, |kind, m| place::full_size(&s.config, kind, m));
         assert_eq!((now[0].2.x, now[0].2.y), (24, at[0].2.y));
+    }
+
+    #[test]
+    fn moving_several_keeps_where_each_was() {
+        use deskspace_core::config::{Config, Position};
+        let mut c = Config::default();
+        c.places.insert(WidgetKind::Note, Position { assigned: Some("a".into()), monitor: "a".into(), x: 0.25, y: 0.5 });
+        let mut s = Settings::new(&eframe::egui::Context::default(), c, [86, 204, 164]);
+        s.selected = [WidgetKind::Note, WidgetKind::Date].into();
+        s.move_selected("b");
+        let note = &s.config.places[&WidgetKind::Note];
+        assert_eq!((note.monitor.as_str(), note.x, note.y), ("b", 0.25, 0.5));
+        assert_eq!(s.config.widgets[&WidgetKind::Date].as_deref(), Some("b"));
+        assert!(!s.config.places.contains_key(&WidgetKind::Date));
     }
 }

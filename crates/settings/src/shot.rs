@@ -25,7 +25,7 @@ fn effect(name: &str) -> Wallpaper {
     Wallpaper::Effect { name: name.into() }
 }
 
-const PAGES: [Page; 20] = [
+const PAGES: [Page; 21] = [
     ("wallpaper", |s| s.tab = Tab::Wallpaper),
     ("wallpaper-adjust", |s| s.part = Part::Adjust),
     ("wallpaper-effect", |s| {
@@ -69,6 +69,9 @@ const PAGES: [Page; 20] = [
         s.open = Some(WidgetKind::Countdown);
         s.config.widgets.insert(WidgetKind::Countdown, None);
         s.config.widgets.insert(WidgetKind::Month, None);
+    }),
+    ("widgets-picked", |s| {
+        s.selected = [WidgetKind::Clock, WidgetKind::Weather].into();
     }),
     ("widgets-phone", |s| {
         s.open = Some(WidgetKind::Phone);

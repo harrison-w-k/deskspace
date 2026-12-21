@@ -12,6 +12,7 @@ mod shot;
 mod snap;
 mod system;
 mod ui;
+mod undo;
 mod workshop;
 
 use deskspace_core::{
@@ -27,6 +28,7 @@ use find::Finder;
 use pictures::{Art, Pictures};
 use sample::Sample;
 use std::{
+    collections::BTreeSet,
     fs,
     path::PathBuf,
     sync::mpsc::{Receiver, channel},
@@ -133,6 +135,13 @@ struct Settings {
     fonts: Option<Vec<String>>,
     /// What the widgets were before the dashboard, to put back.
     before_dashboard: Option<Config>,
+    /// Layouts before each change, and the ones undone.
+    undo: Vec<config::Layout>,
+    redo: Vec<config::Layout>,
+    /// The layout as it was when the pointer was last let go.
+    settled: config::Layout,
+    /// Widgets picked together with Ctrl or Shift, to change all at once.
+    selected: BTreeSet<WidgetKind>,
     /// Only in the mode that takes pictures of the pages. Nothing is saved or posted then.
     shot: Option<shot::Shot>,
 }
@@ -231,6 +240,10 @@ impl Settings {
             theme_name: String::new(),
             fonts: None,
             before_dashboard: None,
+            undo: vec![],
+            redo: vec![],
+            settled: config.layout(),
+            selected: BTreeSet::new(),
             shot: None,
             config,
         };
@@ -550,6 +563,10 @@ impl Settings {
 impl eframe::App for Settings {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.take_news(ui.ctx());
+        if self.shot.is_none() {
+            self.track_layout(ui.ctx());
+            self.undo_keys(ui.ctx());
+        }
         let side = if ui.available_width() < 900.0 { 164.0 } else { 204.0 };
         let frame = Frame::new().fill(ui::SIDE).inner_margin(Margin::symmetric(10, 0));
         let panel = Panel::left("pages").exact_size(side).resizable(false).show_separator_line(false).frame(frame);

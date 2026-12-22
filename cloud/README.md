@@ -2,7 +2,9 @@
 
 A Cloudflare Worker with a D1 database: Google sign-in, saved settings, and the phone's battery and health numbers.
 
-Check: `node cloud/test.mjs`. Put it online: `cd cloud && npx wrangler deploy`.
+Check: `node cloud/test.mjs`. Put it online: copy `wrangler.toml` to
+`wrangler.local.toml` (Git ignores it), put your own database id there, then `cd cloud && npx wrangler deploy -c wrangler.local.toml`.
+Build the app with your address in the `DESKSPACE_SERVER` environment variable.
 
 Once, to turn sign-in on:
 

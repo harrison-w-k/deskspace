@@ -110,5 +110,4 @@ On three screens an effect adds about 127 MB (Room and Sunset grid 197 MB) and 2
 
 ## License
 
-[MIT](LICENSE). Signing in works only for accounts the server in `account.rs` allows; to use your own, set up
-[cloud/](cloud/README.md) and put its address there.
+[MIT](LICENSE). Signing in needs an account server of your own: see [cloud/](cloud/README.md). Everything else works without it.

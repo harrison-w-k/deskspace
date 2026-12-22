@@ -6,3 +6,5 @@
 /.claude/
 .env*
 .dev.vars*
+/.cargo/
+/cloud/wrangler.local.toml

@@ -14,7 +14,11 @@ use std::{
 };
 
 /// See `cloud/`. Fixed, so a changed settings file can't send the sign-in somewhere else.
-pub const SERVER: &str = "https://deskspace.example.workers.dev";
+/// Set `DESKSPACE_SERVER` when building, for example under `[env]` in `.cargo/config.toml`.
+pub const SERVER: &str = match option_env!("DESKSPACE_SERVER") {
+    Some(server) => server,
+    None => "https://deskspace.example.workers.dev",
+};
 
 #[derive(Deserialize)]
 pub struct Me {

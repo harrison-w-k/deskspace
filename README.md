@@ -107,3 +107,8 @@ On three screens an effect adds about 127 MB (Room and Sunset grid 197 MB) and 2
 
 - The cursor can't be corrected over windows running as administrator.
 - Goodnight covers the desktop, not open windows or the taskbar.
+
+## License
+
+[MIT](LICENSE). Signing in works only for accounts the server in `account.rs` allows; to use your own, set up
+[cloud/](cloud/README.md) and put its address there.
